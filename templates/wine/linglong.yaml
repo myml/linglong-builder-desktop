@@ -1,0 +1,38 @@
+version: "1"
+
+package:
+  id: org.sumatrapdfreader
+  name: SumatraPDF
+  version: 3.5.2.0
+  kind: app
+  description: |
+    SumatraPDF is a free PDF reader.
+
+command: [deepin-wine8-stable, "/opt/apps/org.sumatrapdfreader/files/SumatraPDF-3.5.2-32.exe "]
+base: org.deepin.base.wine/23.2.0
+runtime: org.deepin.runtime.wine/23.2.1
+
+sources:
+  - kind: file
+    url: https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2.zip
+    digest: 5f1f460ff72ddd48979dbcfc2d427d53a473d43e18425470c78e94b19fee70b6
+
+build: ""
+
+builder_ui:
+  name: SumatraPDF
+  description: Wine 工程模板
+  order: 50
+  env_vars: |
+    export PATH=/runtime/deepin-wine8-stable/bin:$PATH
+  pre_exec: 'wine reg import /opt/apps/$LINGLONG_APPID/files/zh.reg'
+  script:
+    build: ""
+    install: |
+      7z x linglong/sources/SumatraPDF-3.5.2.zip -o$PREFIX
+
+      mkdir -p $PREFIX/share/applications
+      cp org.sumatrapdfreader.desktop $PREFIX/share/applications
+      
+      mkdir -p $PREFIX/share/icons/hicolor/48x48/apps
+      cp org.sumatrapdfreader.png $PREFIX/share/icons/hicolor/48x48/apps/org.sumatrapdfreader.png

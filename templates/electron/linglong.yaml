@@ -1,0 +1,37 @@
+version: "1"
+
+package:
+  id: cn.org.linyaps.electron.demo
+  name: electron demo
+  version: 0.0.0.1
+  kind: app
+  description: |
+    A demo for electron app.
+
+base: org.deepin.base/25.2.2
+command:
+  - cn.org.linyaps.electron.demo
+
+sources:
+  - kind: archive
+    url: https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v24.0.2/node-v24.0.2-linux-x64.tar.xz
+    digest: a5da53c8c184111afd324e1ed818c0fb23fe6f0a7d4583d47f41390dd389a027
+    name: nodejs
+
+build: ""
+
+builder_ui:
+  name: Electron
+  description: Electron 工程模板
+  order: 30
+  env_vars: ''
+  pre_exec: ''
+  script:
+    build: |
+      export PATH=$PWD/linglong/sources/nodejs/node-v24.0.2-linux-x64/bin:$PATH
+      export NPM_CONFIG_CACHE=$PWD/linglong/cache/npm
+      npm install --registry=https://registry.npmmirror.com/
+      npm run package
+    install: |
+      mkdir $PREFIX/bin
+      cp -r out/cn.org.linyaps.electron.demo-linux-x64/* $PREFIX/bin/

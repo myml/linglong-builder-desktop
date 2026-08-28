@@ -1,0 +1,550 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// cmdLogEvent 是构建/运行/导出命令的实时日志推送事件。
+// 每推出一行输出触发一次，payload 为 (logType, line)：
+// logType 取值 build / run / export，前端据此路由到对应日志区。
+const cmdLogEvent = "cmd:log"
+
+// templatesFS 嵌入项目根目录 templates/ 下的所有模板（每个模板一个子目录）。
+// 桌面版离线可用；新增模板目录后需重新 wails build 才会被收录。
+//
+//go:embed templates
+var templatesFS embed.FS
+
+// TemplateInfo 描述一个模板：ID 为模板目录名，YAML 为目录内 linglong.yaml 的内容，
+// 前端解析该 YAML 得到 UI 元信息（builder_ui）与表单初始值。
+type TemplateInfo struct {
+	ID   string `json:"id"`
+	YAML string `json:"yaml"`
+}
+
+// ListTemplates 扫描 templates/ 下所有模板目录，返回每个模板的 linglong.yaml 内容。
+func (a *App) ListTemplates() ([]TemplateInfo, error) {
+	entries, err := templatesFS.ReadDir("templates")
+	if err != nil {
+		return nil, err
+	}
+	var list []TemplateInfo
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		id := e.Name()
+		data, err := fs.ReadFile(templatesFS, path.Join("templates", id, "linglong.yaml"))
+		if err != nil {
+			// 目录里没有 linglong.yaml 的模板跳过
+			continue
+		}
+		list = append(list, TemplateInfo{ID: id, YAML: string(data)})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	return list, nil
+}
+
+// ApplyTemplate 把模板目录整体复制到指定的项目目录内（模板自带的源码骨架、
+// 图标、desktop 等文件会一并带过去），返回项目目录绝对路径。
+func (a *App) ApplyTemplate(templateID, projectDir string) (string, error) {
+	src := path.Join("templates", templateID)
+	if _, err := fs.Stat(templatesFS, src); err != nil {
+		return "", fmt.Errorf("模板 %s 不存在", templateID)
+	}
+	dir, err := expandHome(projectDir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := copyEmbedDir(templatesFS, src, dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// copyEmbedDir 把嵌入文件系统 srcFS 里的 src 目录递归复制到本地磁盘 dst 目录。
+func copyEmbedDir(srcFS fs.FS, src, dst string) error {
+	return fs.WalkDir(srcFS, src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// embed 路径使用 "/" 分隔，去掉 src 前缀得到相对路径，再转成当前平台路径。
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, src), "/")
+		target := filepath.Join(dst, filepath.FromSlash(rel))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := fs.ReadFile(srcFS, p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
+// expandHome 展开一个开头的 "~/" 为当前用户家目录，并做路径清理。
+func expandHome(p string) (string, error) {
+	if p == "" {
+		return ".", nil
+	}
+	if strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, p[2:])
+	}
+	return filepath.Clean(p), nil
+}
+
+// RecentProject 一条最近打开/创建的项目记录。
+type RecentProject struct {
+	Dir       string `json:"dir"`
+	Name      string `json:"name"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+const recentLimit = 10
+
+// recentFilePathOverride 仅用于测试：把最近项目记录文件指到临时目录，
+// 避免写入真实用户配置目录。
+var recentFilePathOverride string
+
+// recentFile 返回最近项目记录文件路径（~/.config/linglong-builder/recent.json）。
+func recentFile() string {
+	if recentFilePathOverride != "" {
+		return recentFilePathOverride
+	}
+	if dir, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(dir, "linglong-builder", "recent.json")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".linglong-builder", "recent.json")
+}
+
+func loadRecent() []RecentProject {
+	data, err := os.ReadFile(recentFile())
+	if err != nil {
+		return nil
+	}
+	var list []RecentProject
+	if json.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	return list
+}
+
+func saveRecent(list []RecentProject) {
+	if dir := filepath.Dir(recentFile()); dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	data, _ := json.MarshalIndent(list, "", "  ")
+	_ = os.WriteFile(recentFile(), data, 0o644)
+}
+
+// recordRecent 记录一次打开/创建的项目：去重后按最近使用时间排序，最多保留 recentLimit 条。
+func recordRecent(dir string) {
+	dir = filepath.Clean(dir)
+	if dir == "." || dir == "" {
+		return
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return
+	}
+	list := loadRecent()
+	kept := make([]RecentProject, 0, len(list)+1)
+	for _, r := range list {
+		if r.Dir != dir {
+			kept = append(kept, r)
+		}
+	}
+	kept = append(kept, RecentProject{Dir: dir, Name: filepath.Base(dir), UpdatedAt: time.Now().Unix()})
+	sort.Slice(kept, func(i, j int) bool { return kept[i].UpdatedAt > kept[j].UpdatedAt })
+	if len(kept) > recentLimit {
+		kept = kept[:recentLimit]
+	}
+	saveRecent(kept)
+}
+
+// ListRecentProjects 返回最近项目列表（过滤掉已不存在的目录，按最近使用时间倒序）。
+func (a *App) ListRecentProjects() ([]RecentProject, error) {
+	list := loadRecent()
+	out := make([]RecentProject, 0, len(list))
+	for _, r := range list {
+		if info, err := os.Stat(r.Dir); err == nil && info.IsDir() {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+	return out, nil
+}
+
+// CreateProject 在项目根目录 projectDir 下创建 <name> 子目录作为新项目。
+// 校验项目名合法且不与现有目录重名，返回项目目录绝对路径。
+func (a *App) CreateProject(projectDir, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("项目名不能为空")
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("项目名不能包含 / 或 \\ 字符")
+	}
+	if name == "." || name == ".." {
+		return "", fmt.Errorf("非法的项目名：%s", name)
+	}
+	root, err := expandHome(projectDir)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, name)
+	if _, err := os.Stat(dir); err == nil {
+		return "", fmt.Errorf("目录已存在：%s，请换一个项目名", dir)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	recordRecent(dir)
+	return dir, nil
+}
+
+// OpenProject 打开一个已存在的项目目录（目录内需有 linglong.yaml），返回绝对路径并记入最近项目。
+func (a *App) OpenProject(dir string) (string, error) {
+	dir, err := expandHome(dir)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "linglong.yaml")); err != nil {
+		return "", fmt.Errorf("目录中没有 linglong.yaml，不是有效的项目：%s", dir)
+	}
+	recordRecent(dir)
+	return dir, nil
+}
+
+// OpenProjectDialog 弹出系统目录选择框让用户选择一个已有项目目录，
+// 返回项目目录绝对路径；用户取消时返回空字符串。
+func (a *App) OpenProjectDialog() (string, error) {
+	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择已有项目目录",
+	})
+	if err != nil {
+		return "", err
+	}
+	if dir == "" {
+		return "", nil
+	}
+	return a.OpenProject(dir)
+}
+
+// ChooseDirectory 弹出系统目录选择框让用户选择一个目录（如新建项目的保存位置），
+// 返回所选目录绝对路径；用户取消时返回空字符串。
+func (a *App) ChooseDirectory() (string, error) {
+	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择项目保存位置",
+	})
+	if err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// ReadProject 读取项目目录中的 linglong.yaml 内容，供前端反向解析回表单。
+func (a *App) ReadProject(dir string) (string, error) {
+	dir, err := expandHome(dir)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "linglong.yaml"))
+	if err != nil {
+		return "", fmt.Errorf("读取 linglong.yaml 失败：%w", err)
+	}
+	return string(data), nil
+}
+
+// ansiRe matches ANSI escape sequences: CSI sequences like ESC[2K / ESC[31m,
+// and OSC sequences like ESC]...BEL. Progress lines also carry \r to redraw.
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+
+// stripANSI removes ANSI escape sequences and normalizes carriage returns so
+// raw terminal output is readable in a plain <pre> log.
+func stripANSI(s string) string {
+	s = ansiRe.ReplaceAllString(s, "")
+	// Normalize CRLF first, then turn leftover \r (progress-line redraws) into
+	// newlines so single progress updates appear on separate lines.
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// App struct
+type App struct {
+	ctx context.Context
+}
+
+// NewApp creates a new App application struct
+func NewApp() *App {
+	return &App{}
+}
+
+// startup is called when the app starts. The context is saved
+// so we can call the runtime methods
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+}
+
+// runCommand runs a command and captures combined output.
+func runCommand(name string, args ...string) (string, error) {
+	return runCommandIn("", name, args...)
+}
+
+// runCommandIn runs a command with the given working directory.
+func runCommandIn(dir, name string, args ...string) (string, error) {
+	return runCommandInEnv(dir, nil, name, args...)
+}
+
+// runCommandInEnv runs a command with the given working directory and extra
+// environment variables (appended to the current environment).
+func runCommandInEnv(dir string, extraEnv []string, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	out := stripANSI(buf.String())
+	if err != nil {
+		return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
+	}
+	return out, nil
+}
+
+// runCommandStream 运行一条命令，把 stdout/stderr 逐行实时推送给前端
+// （通过 cmdLogEvent 事件，payload 为 (logType, line)，已去除 ANSI 转义），
+// 同时收集完整输出返回，调用方仍可用返回值兜底。logType 用于前端区分
+// 构建 / 运行 / 导出日志。
+func (a *App) runCommandStream(logType, dir string, extraEnv []string, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+
+	var buf bytes.Buffer
+	var wg sync.WaitGroup
+	consume := func(r io.Reader) {
+		defer wg.Done()
+		sc := bufio.NewScanner(r)
+		sc.Split(splitLines)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := stripANSI(sc.Text())
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, cmdLogEvent, logType, line)
+			}
+		}
+	}
+	wg.Add(2)
+	go consume(stdout)
+	go consume(stderr)
+
+	err = cmd.Wait()
+	wg.Wait()
+	out := buf.String()
+	if err != nil {
+		return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
+	}
+	return out, nil
+}
+
+// splitLines 同时按 \n 或 \r 切分行，使进度条用 \r 刷新的一帧也能实时推送，
+// 而不是等到换行才一起输出。
+func splitLines(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	if i := bytes.IndexAny(data, "\n\r"); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+// CheckTool reports whether the local ll-builder CLI is available and its version.
+func (a *App) CheckTool() (map[string]any, error) {
+	path, err := exec.LookPath("ll-builder")
+	if err != nil {
+		return map[string]any{
+			"available": false,
+			"version":   "",
+			"message":   "未找到 ll-builder，请先安装如意玲珑构建工具",
+		}, nil
+	}
+	ver, _ := runCommand(path, "--version")
+	return map[string]any{
+		"available": true,
+		"version":   strings.TrimSpace(ver),
+		"message":   fmt.Sprintf("已找到 ll-builder：%s", path),
+	}, nil
+}
+
+// HomeDir returns the current user's home directory so the frontend can build
+// absolute paths instead of relying on a literal "~" prefix.
+func (a *App) HomeDir() (string, error) {
+	return os.UserHomeDir()
+}
+
+// SaveProject writes a linglong.yaml into the given project directory and
+// returns the absolute path of the written file.
+func (a *App) SaveProject(projectDir, content string) (string, error) {
+	dir, err := expandHome(projectDir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, "linglong.yaml")
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// SaveProfile 将环境变量与前置命令合并成的 profile 内容写入项目目录的 profile 文件。
+// profile 为空时删除已存在的 profile 文件，避免构建时把残留的旧 profile 拷贝进容器。
+func (a *App) SaveProfile(projectDir, profile string) (string, error) {
+	dir, err := expandHome(projectDir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, "profile")
+	if strings.TrimSpace(profile) == "" {
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		return target, nil
+	}
+	if err := os.WriteFile(target, []byte(profile), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// OpenProjectDir 用系统默认文件管理器打开项目目录（导出成功后调用）。
+func (a *App) OpenProjectDir(projectDir string) (string, error) {
+	dir, err := expandHome(projectDir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("项目目录不存在: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("项目路径不是目录: %s", dir)
+	}
+	if _, err := runCommand("xdg-open", dir); err != nil {
+		return "", fmt.Errorf("打开目录失败（需要系统文件管理器）: %w", err)
+	}
+	return dir, nil
+}
+
+// Build writes linglong.yaml to the project dir and runs `ll-builder build -f linglong.yaml`.
+// debug 为 true 时注入调试环境变量（回溯与调试日志）。输出通过 cmd:log 事件实时推送。
+func (a *App) Build(projectDir, content string, debug bool) (string, error) {
+	target, err := a.SaveProject(projectDir, content)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(target)
+	if debug {
+		debugEnv := []string{
+			"LINYAPS_BACKTRACE=true",
+			"LINYAPS_LOG_LEVEL=DEBUG",
+		}
+		return a.runCommandStream("build", dir, debugEnv, "ll-builder", "build", "-f", filepath.Base(target))
+	}
+	return a.runCommandStream("build", dir, nil, "ll-builder", "build", "-f", filepath.Base(target))
+}
+
+// Export writes linglong.yaml and runs `ll-builder export`.
+// icon is optional (passed to --icon when non-empty).
+// debug 为 true 时注入调试环境变量（回溯与调试日志）。输出通过 cmd:log 事件实时推送。
+func (a *App) Export(projectDir, content string, debug bool) (string, error) {
+	target, err := a.SaveProject(projectDir, content)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(target)
+	args := []string{"export", "-f", filepath.Base(target)}
+	if debug {
+		debugEnv := []string{
+			"LINYAPS_BACKTRACE=true",
+			"LINYAPS_LOG_LEVEL=DEBUG",
+		}
+		return a.runCommandStream("export", dir, debugEnv, "ll-builder", args...)
+	}
+	return a.runCommandStream("export", dir, nil, "ll-builder", args...)
+}
+
+// Run writes linglong.yaml and runs `ll-builder run` to test the application.
+// debug 为 true 时注入调试环境变量（回溯与调试日志）。输出通过 cmd:log 事件实时推送。
+func (a *App) Run(projectDir, content string, debug bool) (string, error) {
+	target, err := a.SaveProject(projectDir, content)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(target)
+	if debug {
+		debugEnv := []string{
+			"LINYAPS_BACKTRACE=true",
+			"LINYAPS_LOG_LEVEL=DEBUG",
+		}
+		return a.runCommandStream("run", dir, debugEnv, "ll-builder", "run", "-f", filepath.Base(target))
+	}
+	return a.runCommandStream("run", dir, nil, "ll-builder", "run", "-f", filepath.Base(target))
+}

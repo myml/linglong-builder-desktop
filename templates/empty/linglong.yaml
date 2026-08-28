@@ -1,0 +1,55 @@
+# 空模板：一份最小可用的 linglong.yaml，对应「从空白工程开始」。
+# 复制本模板目录（templates/empty/）即可创建新模板，然后按需修改
+# builder_ui 与下面各字段，或往目录里添加模板自带的其它文件
+# （源码骨架、图标、desktop 文件等），选择模板时会整个目录复制过去。
+
+# builder_ui 是本工具（Linglong 工程构建器）专用的扩展字段，
+# 只用于描述模板在 UI 中的展示信息与桌面端专属配置，
+# ll-builder 构建/导出时不会使用它。目前支持：
+#   name        —— 模板名（UI 卡片标题），缺省用目录名
+#   description —— 模板介绍（UI 卡片副标题）
+#   order       —— 排序权重，越小越靠前（缺省 100）
+#   env_vars    —— 启动环境变量（可多行，每行 KEY=VALUE），对应表单「环境变量」
+#   pre_exec    —— 启动前的预执行命令（可多行），对应表单「前置命令」
+#   script.build / script.install
+#               —— 表单「构建」/「安装」两个文本框的脚本原文，
+#                  生成 yaml 时会被动态合并进顶层 build 字段
+builder_ui:
+  name: 空模板
+  description: 从不含任何脚本的空白工程开始
+  order: 0
+  env_vars: ''
+  pre_exec: ''
+  script:
+    build: |
+      echo build
+    install: |
+      mkdir $PREFIX/bin
+      echo "echo hello" > $PREFIX/bin/demo
+      chmod +x $PREFIX/bin/demo
+
+version: '1'
+package:
+  id: org.example.demo
+  name: demo
+  version: 0.1.0.0
+  description: ''
+  kind: app
+
+# 构建与运行环境
+base: org.deepin.base/25.2.2
+runtime: org.deepin.runtime.dtk/25.2.2
+
+command: ["demo"]
+
+# 顶层 build 字段由本工具每次运行时从 builder_ui.script 动态生成
+# （build + install 合并，环境变量/前置命令非空时再追加 profile 安装段），
+# 此处内容仅作参考，选择模板后即被覆盖，无需手动维护。
+build: |
+  echo build
+
+  # ============ install ============
+
+  mkdir $PREFIX/bin
+  echo "echo hello" > $PREFIX/bin/demo
+  chmod +x $PREFIX/bin/demo

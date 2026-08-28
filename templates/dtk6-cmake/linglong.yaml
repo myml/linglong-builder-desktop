@@ -1,0 +1,33 @@
+version: "1"
+package:
+  id: cn.org.linyaps.dtk6.demo
+  name: dtk6 demo
+  version: 0.0.0.1
+  kind: app
+  description: |
+    A demo for dtk6 app.
+
+base: org.deepin.base/25.2.2
+runtime: org.deepin.runtime.dtk/25.2.2
+command:
+  - dtk6-demo
+
+builder_ui:
+  name: DTK6 CMake
+  description: DTK6 + CMake 工程模板
+  order: 20
+  env_vars: ''
+  pre_exec: ''
+  script:
+    build: |
+      rm -r build || true
+      mkdir build
+      cd build
+      cmake ..
+      make -j
+    install: |
+      install -D dtk6-hello $PREFIX/bin/dtk6-demo
+      install -D demo.desktop $PREFIX/share/applications/cn.org.linyaps.dtk6.demo.desktop
+
+# 顶层 build 字段由本工具每次运行时从 builder_ui.script 动态生成，此处仅作参考。
+build: ""

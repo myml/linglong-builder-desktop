@@ -1,0 +1,33 @@
+version: "1"
+
+package:
+  id: cn.org.linyaps.demo
+  name: demo
+  kind: app
+  version: 1.0.0.0
+  description: |
+    A simple demo app.
+
+command:
+  - demo
+
+base: org.deepin.base/25.2.2
+runtime: org.deepin.runtime.dtk/25.2.2
+
+build: ""
+
+builder_ui:
+  name: Qt6 QMake
+  description: Qt6 + QMake 工程模板
+  order: 10
+  env_vars: ''
+  pre_exec: ''
+  script:
+    build: |
+      rm -rf build || true
+      mkdir build
+      cd build
+      qmake ..
+      make
+    install: |
+      make install

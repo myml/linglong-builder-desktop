@@ -1,0 +1,559 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Home,
+  Package,
+  Eye,
+  Settings2,
+} from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { Separator } from '@/components/ui/separator'
+import { StepIndicator, STEPS } from '@/components/Stepper'
+import { StepHome } from '@/components/StepHome'
+import { StepCreate } from '@/components/StepCreate'
+import { StepBasic } from '@/components/StepBasic'
+import { StepBuildEnv } from '@/components/StepBuildEnv'
+import { StepSource } from '@/components/StepSource'
+import { StepExport } from '@/components/StepExport'
+import { YamlPreview } from '@/components/YamlPreview'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { applyTemplate, parseProject, parseTemplates } from '@/lib/templates'
+import type { TemplateDef } from '@/lib/templates'
+import { profileContent } from '@/lib/generate'
+import { blankState } from '@/lib/types'
+import type { BuilderState } from '@/lib/types'
+import {
+  applyTemplateDir,
+  checkTool,
+  chooseDirectory,
+  createProject,
+  getHomeDir,
+  isDesktop,
+  listRecentProjects,
+  listTemplates,
+  openProject,
+  openProjectDialog,
+  openProjectDir,
+  readProject,
+  runApp,
+  runBuild,
+  runExport,
+  saveProfile,
+  subscribeCommandLog,
+} from '@/lib/backend'
+import type { RecentProject } from '@/lib/backend'
+
+// 兜底默认目录：桌面版启动后会用后端返回的真实家目录覆盖为绝对路径，
+// 避免出现无法被识别的字面 "~"。
+const DEFAULT_DIR = '~/linglong-projects'
+
+/** 剥离 ANSI 转义序列并把 \r 规范为换行，避免终端控制码在日志里显示成乱码。 */
+function sanitizeAnsi(text: string): string {
+  return text
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+}
+
+/**
+ * 判断状态里是否带有「入门视图」隐藏的高级字段值。有则应在打开项目 / 选用模板
+ * 时自动切换到高级视图，避免已有配置被藏起来看不到。
+ * 隐藏字段：sources、aptBuildDepends / aptDepends、envVars / preExec、kind ≠ app。
+ */
+function hasAdvancedValues(s: BuilderState): boolean {
+  return (
+    s.kind !== 'app' ||
+    s.sources.length > 0 ||
+    s.aptBuildDepends.trim() !== '' ||
+    s.aptDepends.trim() !== '' ||
+    s.envVars.trim() !== '' ||
+    s.preExec.trim() !== ''
+  )
+}
+
+export default function App() {
+  // 模板由后端从 templates/ 目录读取；浏览器模式为空列表。
+  const [templates, setTemplates] = useState<TemplateDef[]>([])
+  const [state, setState] = useState<BuilderState>(() => blankState())
+  const [step, setStep] = useState(0)
+  const [showPreview, setShowPreview] = useState(false)
+  const [building, setBuilding] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [running, setRunning] = useState(false)
+  // 是否已成功执行过一次「测试运行」：默认 false，导出按钮因此禁用，
+  // 成功运行一次后解锁，防止未验证的包被直接导出。
+  const [runOnce, setRunOnce] = useState(false)
+  const [buildLog, setBuildLog] = useState<string[]>([])
+  const [exportLog, setExportLog] = useState<string[]>([])
+  // 记录上次已部署（build）的 profile 内容；环境变量/前置命令变更后，
+  // 点「测试运行」会先自动执行一次 build 部署，再运行应用。
+  const deployedProfile = useRef<string | null>(null)
+  const [debugLog, setDebugLog] = useState(false)
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [toolStatus, setToolStatus] = useState({ available: false, version: '', message: '检查中…' })
+  // 视图：home=首页，create=新建项目（选择模板 + 项目名），wizard=分步向导。
+  const [view, setView] = useState<'home' | 'create' | 'wizard'>('home')
+  // 高级 / 入门：默认入门视图，隐藏 APT 依赖、环境变量、前置命令等高级功能。
+  const [advanced, setAdvanced] = useState(false)
+  const [recent, setRecent] = useState<RecentProject[]>([])
+  // 项目根目录（新建项目创建在这里）；项目目录指向当前实际项目文件夹。
+  const [projectRoot, setProjectRoot] = useState(DEFAULT_DIR)
+  const [projectDir, setProjectDir] = useState(DEFAULT_DIR)
+
+  // 用后端返回的真实家目录拼出绝对路径，替代字面 "~/"。
+  useEffect(() => {
+    getHomeDir().then((home) => {
+      if (home) {
+        const root = `${home.replace(/\/+$/, '')}/linglong-projects`
+        setProjectRoot(root)
+        setProjectDir(root)
+      }
+    })
+  }, [])
+
+  // 从后端加载模板列表；加载完成后默认应用「空模板」的表单默认值。
+  useEffect(() => {
+    listTemplates()
+      .then((list) => {
+        const defs = parseTemplates(list)
+        setTemplates(defs)
+        const initial = defs.find((d) => d.id === 'empty') ?? defs[0]
+        if (initial) setState((s) => applyTemplate(initial, s))
+      })
+      .catch(() => setTemplates([]))
+  }, [])
+
+  // 加载最近项目列表（首页展示；浏览器模式为空列表）。
+  useEffect(() => {
+    listRecentProjects().then(setRecent).catch(() => setRecent([]))
+  }, [])
+
+  useEffect(() => {
+    checkTool().then((s) => {
+      setToolStatus(s)
+      if (!s.available) {
+        setBuildLog((prev) =>
+          prev.length ? prev : [`[提示] ${s.message}`],
+        )
+      }
+    })
+  }, [])
+
+  // 环境变量 / 前置命令变动时（或选择模板、打开项目填充时），自动把两者合并
+  // 成项目目录里的 profile 文件（环境变量在前、前置命令在后），供 build 的 profile 段拷贝。
+  useEffect(() => {
+    if (view !== 'wizard' || !isDesktop()) return
+    const profile = profileContent(state)
+    const t = setTimeout(() => {
+      saveProfile(projectDir, profile).catch(() => {})
+    }, 400)
+    return () => clearTimeout(t)
+  }, [state.envVars, state.preExec, view, projectDir])
+
+  const patch = useCallback((p: Partial<BuilderState>) => {
+    setState((s) => ({ ...s, ...p }))
+  }, [])
+
+  const validate = (s: number): boolean => {
+    const errs: Record<string, string> = {}
+    if (s === 0) {
+      if (!state.name.trim()) errs.name = '请输入应用名称'
+      if (!state.id.trim()) errs.id = '请输入唯一 ID'
+      if (!state.version.trim()) errs.version = '请输入版本号'
+    }
+    if (s === 1) {
+      if (!state.base.trim()) errs.base = '请输入 base 基础环境'
+      // runtime 非必填：不填时生成的 yaml 不含 runtime 字段。
+    }
+    if (s === 2) {
+      for (let i = 0; i < state.sources.length; i++) {
+        if (!state.sources[i].url.trim()) errs[`source-${i}`] = `资源 ${i + 1} 的 URL 不能为空`
+      }
+    }
+    setErrors(errs)
+    return Object.keys(errs).length === 0
+  }
+
+  const next = () => {
+    if (!validate(step)) return
+    if (step < STEPS.length - 1) setStep(step + 1)
+  }
+  const back = () => {
+    if (step > 0) setStep(step - 1)
+  }
+
+  const doBuild = async () => {
+    if (!validate(2)) return
+    setBuilding(true)
+    setBuildLog([
+      `[linglong-builder] 正在校验项目配置…`,
+      `  包：${state.name} (${state.id}) @ ${state.version}`,
+      `  基础环境: ${state.base || '-'}  运行时: ${state.runtime || '-'}`,
+      `  资源: ${state.sources.length} 项`,
+      `  脚本: ${state.buildScript ? '已配置' : '未配置'}`,
+      `  工作目录: ${projectDir}`,
+      `  调试模式: ${debugLog ? '开启' : '关闭'}`,
+    ])
+    // 订阅后端实时日志：命令每输出一行立即追加，而不是等命令结束后一次性显示。
+    let received = 0
+    const unsubscribe = subscribeCommandLog((logType, line) => {
+      if (logType !== 'build') return
+      received++
+      setBuildLog((prev) => [...prev, line])
+    })
+    try {
+      const out = await runBuild(projectDir, state, debugLog)
+      deployedProfile.current = profileContent(state)
+      setBuildLog((prev) => [
+        ...prev,
+        '[ll-builder] 构建完成。',
+        // 兜底：若事件未生效（如浏览器模式），补上完整输出避免丢日志。
+        ...(received === 0 ? [sanitizeAnsi(out).trim() || '（无输出）'] : []),
+      ])
+    } catch (e) {
+      setBuildLog((prev) => [
+        ...prev,
+        `[ll-builder] 构建失败：${e instanceof Error ? e.message : String(e)}`,
+      ])
+    } finally {
+      unsubscribe()
+      setBuilding(false)
+    }
+  }
+
+  const doTestRun = async () => {
+    setRunning(true)
+    setExportLog((prev) => [
+      ...prev,
+      `[linglong-builder] 正在调用 ll-builder run…`,
+      `  工作目录: ${projectDir}`,
+      `  调试模式: ${debugLog ? '开启' : '关闭'}`,
+    ])
+    // 运行阶段（含自动部署 build）的输出实时追加到导出输出区。
+    let received = 0
+    const unsubscribe = subscribeCommandLog((_logType, line) => {
+      received++
+      setExportLog((prev) => [...prev, line])
+    })
+    try {
+      // 环境变量 / 前置命令（profile 内容）自上次部署后有变更时，
+      // 先自动执行一次 ll-builder build 部署新 profile，再运行应用。
+      const currentProfile = profileContent(state)
+      if (currentProfile !== deployedProfile.current) {
+        setExportLog((prev) => [
+          ...prev,
+          '[linglong-builder] 检测到环境变量 / 前置命令有变更，先执行 ll-builder build 部署…',
+        ])
+        try {
+          await runBuild(projectDir, state, debugLog)
+          deployedProfile.current = currentProfile
+          setExportLog((prev) => [
+            ...prev,
+            '[ll-builder] build 完成，新 profile 已部署。',
+          ])
+        } catch (be) {
+          setExportLog((prev) => [
+            ...prev,
+            `[ll-builder] 构建失败，已中止测试运行：${be instanceof Error ? be.message : String(be)}`,
+          ])
+          return
+        }
+      }
+      const out = await runApp(projectDir, state, debugLog)
+      setRunOnce(true)
+      setExportLog((prev) => [
+        ...prev,
+        '[ll-builder] 运行完成，无报错。',
+        // 兜底：若事件未生效（如浏览器模式），补上完整输出避免丢日志。
+        ...(received === 0 ? [sanitizeAnsi(out).trim() || '（无输出）'] : []),
+      ])
+    } catch (e) {
+      setExportLog((prev) => [
+        ...prev,
+        `[ll-builder] 运行出错：${e instanceof Error ? e.message : String(e)}`,
+      ])
+    } finally {
+      unsubscribe()
+      setRunning(false)
+    }
+  }
+
+  const doExport = async () => {
+    setExporting(true)
+    setExportLog((prev) => [
+      ...prev,
+      `[linglong-builder] 正在调用 ll-builder export…`,
+      `  工作目录: ${projectDir}`,
+      `  调试模式: ${debugLog ? '开启' : '关闭'}`,
+    ])
+    let received = 0
+    const unsubscribe = subscribeCommandLog((logType, line) => {
+      if (logType !== 'export') return
+      received++
+      setExportLog((prev) => [...prev, line])
+    })
+    try {
+      const out = await runExport(projectDir, state, debugLog)
+      setExportLog((prev) => [
+        ...prev,
+        '[ll-builder] 导出调用完成。',
+        // 兜底：若事件未生效（如浏览器模式），补上完整输出避免丢日志。
+        ...(received === 0 ? [sanitizeAnsi(out).trim() || '（无输出）'] : []),
+      ])
+      // 导出成功后直接用系统文件管理器打开项目目录
+      try {
+        const dir = await openProjectDir(projectDir)
+        setExportLog((prev) => [...prev, `[linglong-builder] 已打开项目目录：${dir}`])
+      } catch (oe) {
+        setExportLog((prev) => [
+          ...prev,
+          `[linglong-builder] 打开项目目录失败：${oe instanceof Error ? oe.message : String(oe)}`,
+        ])
+      }
+    } catch (e) {
+      setExportLog((prev) => [
+        ...prev,
+        `[ll-builder] 导出失败：${e instanceof Error ? e.message : String(e)}`,
+      ])
+    } finally {
+      unsubscribe()
+      setExporting(false)
+    }
+  }
+
+  const refreshRecent = useCallback(() => {
+    listRecentProjects().then(setRecent).catch(() => setRecent([]))
+  }, [])
+
+  /** 把已有项目读入向导：反向解析 linglong.yaml，直接进入基础信息步骤（向导不含模板选择）。 */
+  const openProjectIntoWizard = async (dir: string) => {
+    const yaml = await readProject(dir)
+    const next = parseProject(yaml)
+    setState(next)
+    // 项目自带入门视图隐藏的高级字段时，自动切到高级视图，避免配置被藏起来。
+    if (hasAdvancedValues(next)) setAdvanced(true)
+    setProjectDir(dir)
+    setStep(0)
+    setErrors({})
+    setBuildLog([])
+    setExportLog([])
+    setRunOnce(false)
+    deployedProfile.current = null
+    setView('wizard')
+    refreshRecent()
+  }
+
+  /** 首页：新建项目 → 跳转到新建页（选择模板 + 项目名），创建后进入向导。 */
+  const handleCreateNew = () => {
+    setErrors({})
+    setBuildLog([])
+    setExportLog([])
+    setView('create')
+  }
+
+  /** 新建页：更改项目保存位置（根目录），弹出目录选择器，取消时保持不变。 */
+  const handleChangeRoot = async () => {
+    const dir = await chooseDirectory()
+    if (dir) setProjectRoot(dir)
+  }
+
+  /** 新建页：校验项目名、创建目录并复制所选模板，随后进入向导（基础信息步骤）。 */
+  const handleCreate = async (name: string, templateId: string) => {
+    const dir = await createProject(projectRoot, name)
+    // 只有「新建项目」才把整个模板目录复制进项目目录（打开已有项目不复制，避免覆盖）。
+    let target = dir
+    if (isDesktop() && templateId) {
+      target = await applyTemplateDir(templateId, dir)
+    }
+    const def = templates.find((x) => x.id === templateId)
+    const next = def ? applyTemplate(def, blankState()) : blankState()
+    setState(next)
+    // 所选模板自带高级字段时自动切到高级视图，避免这些配置被隐藏。
+    if (hasAdvancedValues(next)) setAdvanced(true)
+    setProjectDir(target)
+    setStep(0)
+    setErrors({})
+    setBuildLog([])
+    setExportLog([])
+    setRunOnce(false)
+    deployedProfile.current = null
+    setView('wizard')
+    refreshRecent()
+  }
+
+  /** 首页：打开现有项目 → 系统目录选择器。 */
+  const handleOpenExisting = async () => {
+    const dir = await openProjectDialog()
+    if (dir) await openProjectIntoWizard(dir)
+  }
+
+  /** 首页：打开最近项目。 */
+  const handleOpenRecent = async (dir: string) => {
+    const d = await openProject(dir)
+    await openProjectIntoWizard(d)
+  }
+
+  /** 返回首页（保留当前项目目录与表单，可继续打开其它项目）。 */
+  const goHome = () => {
+    setView('home')
+    setStep(0)
+    refreshRecent()
+  }
+
+  return (
+    <div className="mx-auto flex min-h-screen w-full max-w-5xl flex-col gap-6 p-6">
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-2">
+          <div className="flex size-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <Package className="size-5" />
+          </div>
+          <div>
+            <h1 className="font-heading text-lg font-semibold">Linglong 工程构建器</h1>
+            <p className="text-sm text-muted-foreground">分步生成 linglong.yaml 并调用本地 ll-builder 构建</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <ToolBadge status={toolStatus} />
+          {view === 'wizard' && (
+            <>
+              <Button
+                variant={showPreview ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setShowPreview((v) => !v)}
+              >
+                {showPreview ? <Settings2 /> : <Eye />}
+                {showPreview ? '返回编辑' : 'linglong.yaml 预览'}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setAdvanced((v) => !v)}
+              >
+                {advanced ? '切换到入门视图' : '切换到高级视图'}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={goHome}>
+                <Home /> 首页
+              </Button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {view === 'home' ? (
+        <main className="flex-1">
+          <StepHome
+            recent={recent}
+            root={projectRoot}
+            onCreateNew={handleCreateNew}
+            onOpenExisting={handleOpenExisting}
+            onOpenRecent={handleOpenRecent}
+          />
+        </main>
+      ) : view === 'create' ? (
+        <main className="flex-1">
+          <StepCreate
+            templates={templates}
+            root={projectRoot}
+            onBack={goHome}
+            onCreate={handleCreate}
+            onChangeRoot={handleChangeRoot}
+          />
+        </main>
+      ) : showPreview ? (
+        <main className="flex-1">
+          <YamlPreview value={state} />
+        </main>
+      ) : (
+        <>
+          <StepIndicator current={step} />
+
+          <Separator />
+
+          <main className="flex-1">
+            {step === 0 && <StepBasic value={state} onChange={patch} advanced={advanced} />}
+            {step === 1 && <StepBuildEnv value={state} onChange={patch} advanced={advanced} />}
+            {step === 2 && (
+              <StepSource
+                value={state}
+                onChange={patch}
+                building={building}
+                buildLog={buildLog}
+                debugLog={debugLog}
+                onDebugLogChange={setDebugLog}
+                onBuild={doBuild}
+                advanced={advanced}
+              />
+            )}
+            {step === 3 && (
+              <StepExport
+                value={state}
+                onChange={patch}
+                onRun={doTestRun}
+                onExport={doExport}
+                running={running}
+                exporting={exporting}
+                runOnce={runOnce}
+                isDesktop={isDesktop()}
+                exportLog={exportLog}
+                advanced={advanced}
+              />
+            )}
+
+            {Object.values(errors).length > 0 && <StepErrors errors={errors} />}
+          </main>
+
+          <footer className="flex items-center justify-between border-t pt-4">
+            <Button variant="ghost" onClick={back} disabled={step === 0}>
+              <ChevronLeft /> 上一步
+            </Button>
+
+            {step < STEPS.length - 1 && (
+              <Button onClick={next}>
+                下一步 <ChevronRight />
+              </Button>
+            )}
+          </footer>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** ll-builder 状态指示：界面只显示一个状态小点，版本信息悬浮显示。 */
+function ToolBadge({ status }: { status: { available: boolean; version: string; message: string } }) {
+  const ok = status.available
+  const label = ok ? `ll-builder ${status.version}` : `ll-builder 未安装${status.message ? `：${status.message}` : ''}`
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            className="cursor-pointer rounded-full p-1"
+            aria-label={label}
+          >
+            <span
+              className={`block size-2 rounded-full ${ok ? 'bg-emerald-500' : 'bg-destructive'}`}
+            />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+}
+
+function StepErrors({ errors }: { errors: Record<string, string> }) {
+  const list = Object.values(errors)
+  if (list.length === 0) return null
+  return (
+    <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+      {list.map((m, i) => (
+        <div key={i}>· {m}</div>
+      ))}
+    </div>
+  )
+}
