@@ -1,2 +1,9 @@
+# Wails v3 build outputs
+bin
+.task
 build/bin
+build/linux/appimage/build
+# Frontend
+frontend/dist
 frontend/node_modules
+wails-desktop

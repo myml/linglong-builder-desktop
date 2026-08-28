@@ -1,6 +1,14 @@
-// Wails backend bridge. Falls back to a browser-only experience when the
+// Wails v3 backend bridge. Falls back to a browser-only experience when the
 // Wails runtime is not present (e.g. running `npm run dev` in a plain browser).
+//
+// v3 不再注入 v2 的 window.go / window.runtime 全局对象，改为：
+//   - 方法绑定：由 `wails3 generate bindings` 生成到 frontend/bindings/，此处
+//     通过 `import { App } from '../../bindings/wails-desktop'` 调用
+//   - 事件：使用 @wailsio/runtime 的 Events.On
+//   - 桌面环境检测：@wailsio/runtime 的 System.IsDesktop()（检测 window._wails）
 
+import { App } from '../../bindings/wails-desktop'
+import { Events, System } from '@wailsio/runtime'
 import { generateYaml, profileContent } from './generate'
 import type { BuilderState } from './types'
 
@@ -23,56 +31,30 @@ export interface RecentProject {
   updatedAt: number
 }
 
-// Wails injects window.go with the bound App methods.
-type WailsApp = {
-  CheckTool?: () => Promise<ToolStatus>
-  HomeDir?: () => Promise<string>
-  SaveProject?: (dir: string, content: string) => Promise<string>
-  SaveProfile?: (dir: string, profile: string) => Promise<string>
-  OpenProjectDir?: (dir: string) => Promise<string>
-  Build?: (dir: string, content: string, debug: boolean) => Promise<string>
-  Run?: (dir: string, content: string, debug: boolean) => Promise<string>
-  Export?: (dir: string, content: string, debug: boolean) => Promise<string>
-  ListTemplates?: () => Promise<TemplateInfo[]>
-  ApplyTemplate?: (templateId: string, projectDir: string) => Promise<string>
-  ListRecentProjects?: () => Promise<RecentProject[]>
-  CreateProject?: (projectDir: string, name: string) => Promise<string>
-  OpenProject?: (dir: string) => Promise<string>
-  OpenProjectDialog?: () => Promise<string>
-  ChooseDirectory?: () => Promise<string>
-  ReadProject?: (dir: string) => Promise<string>
-}
-
-declare global {
-  interface Window {
-    go?: { main?: { App?: WailsApp } }
-    runtime?: {
-      EventsOn?: (eventName: string, callback: (...args: unknown[]) => void) => unknown
-      EventsOff?: (eventName: string) => void
-    }
-  }
-}
-
 /**
  * 订阅后端实时日志事件（cmd:log）。后端每推出命令输出的一行就会触发一次，
  * 回调收到 (logType, line)，logType 取值 build / run / export。
  * 返回取消订阅函数；浏览器模式（无 Wails runtime）下为空操作。
+ *
+ * v3 的 Go 端 `app.Event.Emit("cmd:log", logType, line)` 会以数组形式把
+ * 多个 data 参数传给前端，这里把 `ev.data` 解包回 (logType, line)。
  */
 export function subscribeCommandLog(
   onLog: (logType: string, line: string) => void,
 ): () => void {
-  const rt = window.runtime
-  if (!rt?.EventsOn) return () => {}
-  rt.EventsOn('cmd:log', (logType: unknown, line: unknown) => {
+  if (!System.IsDesktop()) return () => {}
+  const off = Events.On('cmd:log', (ev) => {
+    const data = ev.data
+    const [logType, line] = Array.isArray(data)
+      ? data
+      : [data == null ? '' : String(data), '']
     onLog(String(logType ?? ''), String(line ?? ''))
   })
-  return () => {
-    rt.EventsOff?.('cmd:log')
-  }
+  return off
 }
 
 export function isDesktop(): boolean {
-  return typeof window !== 'undefined' && !!window.go?.main?.App
+  return typeof window !== 'undefined' && System.IsDesktop()
 }
 
 /**
@@ -81,17 +63,29 @@ export function isDesktop(): boolean {
  * present (plain browser mode).
  */
 export async function getHomeDir(): Promise<string> {
-  if (window.go?.main?.App?.HomeDir) {
-    const home = await window.go.main.App.HomeDir()
-    return (home || '').trim()
+  if (System.IsDesktop()) {
+    try {
+      return (await App.HomeDir() || '').trim()
+    } catch {
+      // fall through to browser fallback
+    }
   }
   return ''
 }
 
 /** Check whether the local ll-builder tool is installed. */
 export async function checkTool(): Promise<ToolStatus> {
-  if (window.go?.main?.App?.CheckTool) {
-    return window.go.main.App.CheckTool()
+  if (System.IsDesktop()) {
+    try {
+      const status = (await App.CheckTool()) ?? {}
+      return {
+        available: Boolean(status.available),
+        version: String(status.version ?? ''),
+        message: String(status.message ?? ''),
+      }
+    } catch {
+      // fall through to browser fallback
+    }
   }
   return {
     available: false,
@@ -102,8 +96,12 @@ export async function checkTool(): Promise<ToolStatus> {
 
 /** 从后端获取模板列表（每个模板的 id + linglong.yaml 内容）。浏览器模式返回空列表。 */
 export async function listTemplates(): Promise<TemplateInfo[]> {
-  if (window.go?.main?.App?.ListTemplates) {
-    return window.go.main.App.ListTemplates()
+  if (System.IsDesktop()) {
+    try {
+      return (await App.ListTemplates()) ?? []
+    } catch {
+      // fall through to browser fallback
+    }
   }
   return []
 }
@@ -113,98 +111,105 @@ export async function listTemplates(): Promise<TemplateInfo[]> {
  * 浏览器模式无法写磁盘，会抛错。
  */
 export async function applyTemplateDir(templateId: string, projectDir: string): Promise<string> {
-  if (window.go?.main?.App?.ApplyTemplate) {
-    return window.go.main.App.ApplyTemplate(templateId, projectDir)
+  if (System.IsDesktop()) {
+    return App.ApplyTemplate(templateId, projectDir)
   }
   throw new Error('当前为浏览器模式，无法把模板目录复制到磁盘。')
 }
 
-/** 最近打开/创建的项目列表（按最近使用时间倒序）。浏览器模式返回空列表。 */
+/** 最近打开/创建的项目列表（浏览器模式返回空）。 */
 export async function listRecentProjects(): Promise<RecentProject[]> {
-  if (window.go?.main?.App?.ListRecentProjects) {
-    return window.go.main.App.ListRecentProjects()
+  if (System.IsDesktop()) {
+    try {
+      return (await App.ListRecentProjects()) ?? []
+    } catch {
+      // fall through to browser fallback
+    }
   }
   return []
 }
 
-/** 在 projectDir 下创建 <name> 项目目录，返回其绝对路径；重名或非法名会抛错。 */
+/** 在根目录 projectDir 下创建名为 name 的新项目子目录，返回绝对路径。 */
 export async function createProject(projectDir: string, name: string): Promise<string> {
-  if (window.go?.main?.App?.CreateProject) {
-    return window.go.main.App.CreateProject(projectDir, name)
+  if (System.IsDesktop()) {
+    return App.CreateProject(projectDir, name)
   }
   throw new Error('当前为浏览器模式，无法创建项目目录。')
 }
 
-/** 打开一个已存在的项目目录（校验目录内 linglong.yaml），返回绝对路径。 */
+/** 打开已有项目目录（目录内需有 linglong.yaml），返回绝对路径。 */
 export async function openProject(dir: string): Promise<string> {
-  if (window.go?.main?.App?.OpenProject) {
-    return window.go.main.App.OpenProject(dir)
+  if (System.IsDesktop()) {
+    return App.OpenProject(dir)
   }
-  throw new Error('当前为浏览器模式，无法打开项目。')
+  throw new Error('当前为浏览器模式，无法打开项目目录。')
 }
 
-/** 弹出系统目录选择器选择已有项目，返回绝对路径；取消时返回空字符串。 */
+/** 弹出系统目录选择框选择已有项目目录，取消时返回空字符串。 */
 export async function openProjectDialog(): Promise<string> {
-  if (window.go?.main?.App?.OpenProjectDialog) {
-    return window.go.main.App.OpenProjectDialog()
+  if (System.IsDesktop()) {
+    return App.OpenProjectDialog()
   }
-  throw new Error('当前为浏览器模式，无法弹出目录选择器。')
+  return ''
 }
 
-/** 弹出系统目录选择器选择任意目录（如新建项目的保存位置），返回绝对路径；取消时返回空字符串。 */
+/** 弹出系统目录选择框选择保存位置，取消时返回空字符串。 */
 export async function chooseDirectory(): Promise<string> {
-  if (window.go?.main?.App?.ChooseDirectory) {
-    return window.go.main.App.ChooseDirectory()
+  if (System.IsDesktop()) {
+    return App.ChooseDirectory()
   }
-  throw new Error('当前为浏览器模式，无法弹出目录选择器。')
+  return ''
 }
 
-/** 读取项目目录中的 linglong.yaml 内容，供前端反向解析回表单。 */
+/** 读取项目目录中的 linglong.yaml 内容。 */
 export async function readProject(dir: string): Promise<string> {
-  if (window.go?.main?.App?.ReadProject) {
-    return window.go.main.App.ReadProject(dir)
+  if (System.IsDesktop()) {
+    return App.ReadProject(dir)
   }
-  throw new Error('当前为浏览器模式，无法读取项目文件。')
+  throw new Error('当前为浏览器模式，无法读取项目目录。')
 }
 
-/** Save linglong.yaml into the given directory via the backend. */
+/** 把 yaml 内容写入项目目录，返回文件绝对路径。 */
 export async function saveProject(dir: string, content: string): Promise<string> {
-  if (window.go?.main?.App?.SaveProject) {
-    return window.go.main.App.SaveProject(dir, content)
+  if (System.IsDesktop()) {
+    return App.SaveProject(dir, content)
   }
-  throw new Error('当前为浏览器模式，无法保存到本地磁盘。')
+  throw new Error('当前为浏览器模式，无法写入项目目录。')
 }
 
-/** 把环境变量+前置命令合并出的 profile 内容写入项目目录；内容为空则删除已有 profile 文件。 */
+/** 把 profile 内容写入项目目录（空内容时删除已有 profile）。 */
 export async function saveProfile(dir: string, profile: string): Promise<string> {
-  if (window.go?.main?.App?.SaveProfile) {
-    return window.go.main.App.SaveProfile(dir, profile)
+  if (System.IsDesktop()) {
+    return App.SaveProfile(dir, profile)
   }
   throw new Error('当前为浏览器模式，无法写入 profile 文件。')
 }
 
-/** 用系统默认文件管理器打开项目目录（导出成功后调用）。 */
+/** 用系统默认文件管理器打开项目目录。 */
 export async function openProjectDir(dir: string): Promise<string> {
-  if (window.go?.main?.App?.OpenProjectDir) {
-    return window.go.main.App.OpenProjectDir(dir)
+  if (System.IsDesktop()) {
+    return App.OpenProjectDir(dir)
   }
-  throw new Error('当前为浏览器模式，无法打开本地目录。')
+  throw new Error('当前为浏览器模式，无法调用系统文件管理器。')
 }
 
-/** 构建 / 运行 / 导出前，确保项目目录里的 profile 文件与当前环境变量 / 前置命令一致。 */
 async function syncProfile(dir: string, state: BuilderState): Promise<void> {
   const profile = profileContent(state)
-  if (window.go?.main?.App?.SaveProfile) {
-    await window.go.main.App.SaveProfile(dir, profile)
+  if (System.IsDesktop()) {
+    try {
+      await App.SaveProfile(dir, profile)
+    } catch {
+      // profile 写入失败不阻塞构建
+    }
   }
 }
 
 /** Run `ll-builder build` on the generated linglong.yaml. debug 为 true 时注入调试环境变量。 */
 export async function runBuild(dir: string, state: BuilderState, debug: boolean): Promise<string> {
   const yaml = generateYaml(state)
-  if (window.go?.main?.App?.Build) {
+  if (System.IsDesktop()) {
     await syncProfile(dir, state)
-    return window.go.main.App.Build(dir, yaml, debug)
+    return App.Build(dir, yaml, debug)
   }
   // Browser fallback: simulate a build.
   return `[浏览器模式] 已生成 linglong.yaml（${yaml.length} 字节）。\n在桌面版中点击「构建」将调用本地 ll-builder build。`
@@ -213,9 +218,9 @@ export async function runBuild(dir: string, state: BuilderState, debug: boolean)
 /** Run `ll-builder run` to test the generated app. debug 为 true 时注入调试环境变量。 */
 export async function runApp(dir: string, state: BuilderState, debug: boolean): Promise<string> {
   const yaml = generateYaml(state)
-  if (window.go?.main?.App?.Run) {
+  if (System.IsDesktop()) {
     await syncProfile(dir, state)
-    return window.go.main.App.Run(dir, yaml, debug)
+    return App.Run(dir, yaml, debug)
   }
   // Browser fallback: simulate a run.
   return `[浏览器模式] 已生成 linglong.yaml（${yaml.length} 字节）。\n在桌面版中点击「测试运行」将调用本地 ll-builder run。`
@@ -224,9 +229,9 @@ export async function runApp(dir: string, state: BuilderState, debug: boolean): 
 /** Run `ll-builder export` on the generated linglong.yaml. debug 为 true 时注入调试环境变量。 */
 export async function runExport(dir: string, state: BuilderState, debug: boolean): Promise<string> {
   const yaml = generateYaml(state)
-  if (window.go?.main?.App?.Export) {
+  if (System.IsDesktop()) {
     await syncProfile(dir, state)
-    return window.go.main.App.Export(dir, yaml, debug)
+    return App.Export(dir, yaml, debug)
   }
   // Browser fallback: trigger a download.
   const blob = new Blob([yaml], { type: 'application/yaml;charset=utf-8' })

@@ -1,8 +1,10 @@
-# Linglong 工程构建器 · 桌面版 (Wails)
+# Linglong 工程构建器 · 桌面版 (Wails v3)
 
-基于 [Wails v2](https://wails.io) 的桌面应用，复用纯前端项目的
+基于 [Wails v3](https://v3.wails.io) 的桌面应用，复用纯前端项目的
 React + shadcn-ui 界面，并把「构建」「导出」按钮接入本机的
 `ll-builder`（如意玲珑构建工具）CLI。
+
+> 已从 Wails v2 升级到 v3，迁移说明见下方「从 v2 升级」一节。
 
 ## 功能
 
@@ -15,7 +17,9 @@ React + shadcn-ui 界面，并把「构建」「导出」按钮接入本机的
 
 ## Go 后端 API
 
-定义在 `app.go`，绑定到前端 `window.go.main.App`：
+定义在 `app.go`。v3 采用 **service 模式**：`App` 通过
+`application.NewService(NewApp(app))` 注册为服务（见 `main.go`），
+前端使用 `wails3 generate bindings` 生成的绑定调用：
 
 | 方法 | 说明 |
 | --- | --- |
@@ -24,20 +28,24 @@ React + shadcn-ui 界面，并把「构建」「导出」按钮接入本机的
 | `Build(dir, content, debug bool) (string)` | 保存 yaml 后执行 `ll-builder build`；`debug=true` 时注入调试环境变量 |
 | `Export(dir, content, icon string, debug bool) (string)` | 保存 yaml 后执行 `ll-builder export`（可选 `--icon`）；`debug=true` 时注入调试环境变量 |
 
-前端通过 `frontend/src/lib/backend.ts` 封装调用，`window.go` 不存在时
-自动回退为浏览器模式。
+前端通过 `frontend/src/lib/backend.ts` 封装调用：
+- 方法绑定从 `frontend/bindings/wails-desktop/` 导入（`import { App } from '../../bindings/wails-desktop'`）
+- 桌面环境检测用 `@wailsio/runtime` 的 `System.IsDesktop()`
+- 命令实时日志用 `Events.On('cmd:log', ...)`，后端 `app.Event.Emit("cmd:log", logType, line)`
+- 非桌面环境（纯浏览器）自动回退为浏览器模式
 
 ## 开发
 
-前置条件：Go ≥ 1.21、Node、以及 Wails 所需的系统依赖
-（webkit2gtk / gtk3 开发包）。
+前置条件：Go ≥ 1.25、Node、Wails v3 系统依赖
+（GTK4 / webkitgtk-6.0 开发包），以及 [Wails v3 CLI](https://v3.wails.io/getting-started/installation/)
+（安装后应能执行 `wails3`）。
 
 ```bash
 # 依赖 + 前端
 cd frontend && npm install && cd ..
 
 # 实时开发（Vite HMR + 后端方法）
-wails dev
+wails3 dev
 
 # 纯浏览器开发（无后端调用，仅 UI）
 cd frontend && npm run dev
@@ -51,53 +59,43 @@ cd frontend && npm run dev
 cd frontend && npm run dev
 ```
 
-打开 Vite 打印的地址（默认 `http://localhost:5173`）。此模式下 `window.go` 不存在，
-「构建 / 导出」按钮自动禁用，仅用于调整 UI 样式与交互。
+打开 Vite 打印的地址（默认 `http://127.0.0.1:9245`）。此模式下 `System.IsDesktop()`
+为 false，「构建 / 导出」按钮自动降级为浏览器模式（下载 yaml / 提示信息）。
 
 ### 2. 在浏览器里调试真实后端调用（推荐）
 
-`wails dev` 会额外启动一个「浏览器开发服务器」，把 Go 方法注入到普通浏览器页面，
-所以可以**不用 WebKitGTK 窗口、直接在 Chrome 里真实调用后端和 ll-builder**：
+`wails3 dev` 会先启动 Vite dev server（默认端口 `9245`），再让应用窗口加载它。
+v3 的 Vite 插件（`@wailsio/runtime/plugins/vite`）会把 Wails runtime 注入到该页面，
+因此**直接用普通浏览器打开 `http://127.0.0.1:9245` 即可真实调用后端和 ll-builder**，
+无需 WebKitGTK 窗口：
 
 ```bash
-wails dev
+wails3 dev
 ```
 
-启动后终端会打印一行（端口每次可能不同）：
+打开 `http://127.0.0.1:9245`，页面里 `App.*`（来自 bindings）可用，
+点「构建 / 导出」会像桌面窗口一样真实执行（构建产物真实写入项目目录）。
+这个页面比 WebKitGTK 窗口更适合自动化测试。
 
-```
-To develop in the browser and call your bound Go methods from Javascript, navigate to: http://localhost:34115
-```
-
-打开该地址，页面里 `window.go.main.App.*` 可用，点「构建 / 导出」会像桌面窗口一样真实执行
-（构建产物真实写入项目目录）。这个页面比 WebKitGTK 窗口更适合自动化测试。
+> 端口由 `Taskfile.yml` 的 `VITE_PORT`（默认 9245）决定，也可用
+> `wails3 dev -port <port>` 覆盖。
 
 ### 3. 用 agent-browser 自动化操作（配合第 2 节）
 
 ```bash
-# 1) 用可见 Chrome 打开上面的 browser dev URL（不要 headless），并开 CDP 调试端口
+# 1) 用可见 Chrome 打开上面的 dev URL（不要 headless），并开 CDP 调试端口
 <Chrome 可执行文件> --remote-debugging-port=9223 \
   --user-data-dir=/tmp/chrome-cdp-profile \
-  http://localhost:34115
+  http://127.0.0.1:9245
 
 # 2) agent-browser 连接并操作
 agent-browser connect 9223
-agent-browser eval 'window.go.main.App.CheckTool()'
+agent-browser eval 'window.App.CheckTool()'
 ```
 
 agent-browser 基于 Chrome CDP，可导航、点击、读取日志，适合回归整套 UI 流程。
 
-### 4. 连接 WebKitGTK 桌面窗口（仅可尝试）
-
-```bash
-WEBKIT_INSPECTOR_SERVER=127.0.0.1:9222 wails dev
-```
-
-会开启 WebKit 调试端口。注意：WebKitGTK 的 inspector 协议与 Chrome CDP **不完全兼容**
-（`/json/version`、`/json/list` 均不可用），agent-browser 无法直接连接。
-需要自动化时请用第 2、3 节的浏览器方案。
-
-### 5. 命令行直测后端链路
+### 4. 命令行直测后端链路
 
 不经过 UI，直接验证 `ll-builder` 命令与调试环境变量的效果：
 
@@ -113,7 +111,7 @@ LINYAPS_BACKTRACE=true LINYAPS_LOG_LEVEL=DEBUG ll-builder export -f linglong.yam
 
 界面里「开启调试模式」开关勾选后，`Build` / `Export` 会向 `ll-builder` 注入上述两个环境变量。
 
-### 6. 日志乱码（ANSI 控制码）处理
+### 5. 日志乱码（ANSI 控制码）处理
 
 `ll-builder` 进度行会输出 `\r` 与 `ESC[2K`（Erase in Line）等控制序列，直接拼接会显示成
 `[2K` 乱码。本项目做两层清理：
@@ -123,30 +121,51 @@ LINYAPS_BACKTRACE=true LINYAPS_LOG_LEVEL=DEBUG ll-builder export -f linglong.yam
 
 注意两个函数都要**先处理 `\r\n` → `\n`，再处理单独的 `\r` → `\n`**，否则会出现双换行。
 
-### 7. 改 Go 绑定后的注意事项
+### 6. 改 Go 绑定后的注意事项
 
-- 修改 `app.go` 的绑定方法签名后，运行 `wails generate module`（或 `wails build`）
-  重新生成 `frontend/wailsjs` 的 TypeScript 绑定
-- WebKitGTK 窗口对 HMR 的可靠性有限：改动 Go / 前端后，建议重启 `wails dev`，
+- 修改 `app.go` 的绑定方法签名后，运行 `wails3 generate bindings` 重新生成
+  `frontend/bindings/` 的类型绑定（含事件类型支持）
+- WebKitGTK 窗口对 HMR 的可靠性有限：改动 Go / 前端后，建议重启 `wails3 dev`，
   或直接刷新第 2 节的浏览器页面
 
 ## 构建发布
 
 ```bash
-wails build
-# 产物：build/bin/linglong-builder
+wails3 build
+# 产物：bin/linglong-builder
 ```
 
-> 说明：`wails build` 会先构建前端再嵌入二进制。每次改动 `app.go`
-> 的绑定方法后，重新运行 `wails build`（或 `wails generate module`）
-> 会自动重新生成 `frontend/wailsjs` 的 TypeScript 绑定。
+> 说明：`wails3 build` 会先构建前端再嵌入二进制，随后生成桌面图标等资源。
+> 每次改动 `app.go` 的绑定方法后，重新运行 `wails3 build`
+> （或 `wails3 generate bindings`）以同步前端绑定。
+
+其他常用命令：`wails3 task package`（生成 deb/rpm/AppImage 等安装包）、
+`wails3 task run`（运行已构建产物）。
+
+## 从 v2 升级
+
+本项目已从 Wails v2 升级到 v3，主要变更（对应官方 [v2 → v3 迁移手册](https://v3.wails.io/migration/v2-to-v3/)）：
+
+| 主题 | v2 | v3 |
+| --- | --- | --- |
+| 应用入口 | `wails.Run(&options.App{...})` | `application.New(application.Options{...})` + `app.Window.NewWithOptions(...)` + `app.Run()` |
+| 绑定对象 | `Bind: []interface{}{app}` | `application.NewService(&App{...})`（service 模式） |
+| 事件 | `runtime.EventsEmit(ctx, "cmd:log", ...)` | `app.Event.Emit("cmd:log", ...)` |
+| 目录选择 | `runtime.OpenDirectoryDialog(ctx, ...)` | `app.Dialog.OpenFile().CanChooseDirectories(true).PromptForSingleSelection()` |
+| 前端绑定 | `window.go.main.App.*`（`frontend/wailsjs`） | `import { App } from '../bindings/wails-desktop'`（`wails3 generate bindings`） |
+| 前端 runtime | `window.runtime` | `@wailsio/runtime`（`Events.On` / `System.IsDesktop`） |
+| 项目配置 | `wails.json` | `Taskfile.yml` + `build/config.yml` |
+| 命令 | `wails dev` / `wails build` | `wails3 dev` / `wails3 build` |
+| 系统依赖 | webkit2gtk / gtk3 | GTK4 / webkitgtk-6.0 |
 
 ## 目录结构
 
 ```
-├── main.go / app.go        # Wails 入口与 ll-builder 后端绑定
-├── wails.json              # Wails 项目配置
-├── build/                  # 构建产物与打包资源
-└── frontend/               # React + Vite + shadcn-ui 前端（含 wailsjs 绑定）
+├── main.go / app.go        # Wails v3 入口与 ll-builder 后端服务
+├── Taskfile.yml            # v3 项目配置（APP_NAME / BIN_DIR / VITE_PORT）
+├── build/                  # v3 构建配置（config.yml）与各平台打包资源
+├── templates/              # 项目模板（dtk6-cmake 等，嵌入二进制）
+└── frontend/               # React + Vite + shadcn-ui 前端
+    ├── bindings/           # wails3 generate bindings 生成的前端绑定
     └── src/lib/backend.ts  # 前端 <-> 后端桥接（含浏览器降级）
 ```

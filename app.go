@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -19,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // cmdLogEvent 是构建/运行/导出命令的实时日志推送事件。
@@ -244,9 +243,12 @@ func (a *App) OpenProject(dir string) (string, error) {
 // OpenProjectDialog 弹出系统目录选择框让用户选择一个已有项目目录，
 // 返回项目目录绝对路径；用户取消时返回空字符串。
 func (a *App) OpenProjectDialog() (string, error) {
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择已有项目目录",
-	})
+	if a.app == nil {
+		return "", fmt.Errorf("application 未初始化")
+	}
+	dir, err := a.app.Dialog.OpenFile().
+		CanChooseDirectories(true).
+		PromptForSingleSelection()
 	if err != nil {
 		return "", err
 	}
@@ -259,9 +261,12 @@ func (a *App) OpenProjectDialog() (string, error) {
 // ChooseDirectory 弹出系统目录选择框让用户选择一个目录（如新建项目的保存位置），
 // 返回所选目录绝对路径；用户取消时返回空字符串。
 func (a *App) ChooseDirectory() (string, error) {
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择项目保存位置",
-	})
+	if a.app == nil {
+		return "", fmt.Errorf("application 未初始化")
+	}
+	dir, err := a.app.Dialog.OpenFile().
+		CanChooseDirectories(true).
+		PromptForSingleSelection()
 	if err != nil {
 		return "", err
 	}
@@ -296,19 +301,16 @@ func stripANSI(s string) string {
 }
 
 // App struct
+//
+// Wails v3 采用 service 模式：App 作为绑定到前端的服务，不保存运行时 ctx，
+// 需要访问应用能力（事件、对话框）时通过依赖注入持有的 *application.App 引用。
 type App struct {
-	ctx context.Context
+	app *application.App
 }
 
 // NewApp creates a new App application struct
-func NewApp() *App {
-	return &App{}
-}
-
-// startup is called when the app starts. The context is saved
-// so we can call the runtime methods
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+func NewApp(app *application.App) *App {
+	return &App{app: app}
 }
 
 // runCommand runs a command and captures combined output.
@@ -377,8 +379,8 @@ func (a *App) runCommandStream(logType, dir string, extraEnv []string, name stri
 			line := stripANSI(sc.Text())
 			buf.WriteString(line)
 			buf.WriteByte('\n')
-			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, cmdLogEvent, logType, line)
+			if a.app != nil {
+				a.app.Event.Emit(cmdLogEvent, logType, line)
 			}
 		}
 	}
