@@ -56,7 +56,7 @@ func TestImportProjectClonesAndKeepsYaml(t *testing.T) {
 	repo := setupGitRepo(t, true)
 	root := t.TempDir()
 
-	dir, err := app.ImportProject("file://"+repo, root)
+	dir, err := app.ImportProject("file://"+repo, root, "")
 	if err != nil {
 		t.Fatalf("ImportProject: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestImportProjectAddsEmptyTemplate(t *testing.T) {
 	repo := setupGitRepo(t, false)
 	root := t.TempDir()
 
-	dir, err := app.ImportProject("file://"+repo, root)
+	dir, err := app.ImportProject("file://"+repo, root, "")
 	if err != nil {
 		t.Fatalf("ImportProject: %v", err)
 	}
@@ -96,30 +96,63 @@ func TestImportProjectAddsEmptyTemplate(t *testing.T) {
 	}
 }
 
-// TestImportProjectValidation 校验空地址、非法地址与目标目录已存在等错误分支。
+// TestImportProjectCustomName 自定义项目名应克隆到指定子目录，且空模板兜底仍生效。
+func TestImportProjectCustomName(t *testing.T) {
+	useTempRecent(t)
+	app := &App{}
+	repo := setupGitRepo(t, false)
+	root := t.TempDir()
+
+	dir, err := app.ImportProject("file://"+repo, root, "my-custom-dir")
+	if err != nil {
+		t.Fatalf("ImportProject: %v", err)
+	}
+	if want := filepath.Join(root, "my-custom-dir"); dir != want {
+		t.Fatalf("dir = %q, want %q", dir, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "linglong.yaml")); err != nil {
+		t.Fatalf("linglong.yaml not auto-added for custom name: %v", err)
+	}
+}
+
+// TestImportProjectValidation 校验空地址、非法地址、非法/重复项目名与目标目录已存在等错误分支。
 func TestImportProjectValidation(t *testing.T) {
 	useTempRecent(t)
 	app := &App{}
 	root := t.TempDir()
 
-	if _, err := app.ImportProject("", root); err == nil {
+	if _, err := app.ImportProject("", root, ""); err == nil {
 		t.Fatal("expected error for empty git url")
 	}
-	if _, err := app.ImportProject("   ", root); err == nil {
+	if _, err := app.ImportProject("   ", root, ""); err == nil {
 		t.Fatal("expected error for blank git url")
 	}
-	if _, err := app.ImportProject("-x https://example.com/a", root); err == nil {
+	if _, err := app.ImportProject("-x https://example.com/a", root, ""); err == nil {
 		t.Fatal("expected error for url starting with dash")
 	}
-	// 目标目录已存在时报错
-	if err := os.MkdirAll(filepath.Join(root, "repo-src"), 0o755); err != nil {
+	// 项目名含路径分隔符 / 或 \ 时报错
+	if _, err := app.ImportProject("file:///x/repo", root, "a/b"); err == nil {
+		t.Fatal("expected error for name containing slash")
+	}
+	if _, err := app.ImportProject("file:///x/repo", root, "a\\b"); err == nil {
+		t.Fatal("expected error for name containing backslash")
+	}
+	// 项目名为 "." / ".." 时报错
+	if _, err := app.ImportProject("file:///x/repo", root, "."); err == nil {
+		t.Fatal("expected error for name .")
+	}
+	if _, err := app.ImportProject("file:///x/repo", root, ".."); err == nil {
+		t.Fatal("expected error for name ..")
+	}
+	// 目标目录已存在时报错（自定义名与已存在目录重名）
+	if err := os.MkdirAll(filepath.Join(root, "demo-app"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.ImportProject("file:///nonexistent/repo-src", root); err == nil {
+	if _, err := app.ImportProject("file:///nonexistent/repo-src", root, "demo-app"); err == nil {
 		t.Fatal("expected error for existing target dir")
 	}
-	// 无法从地址推断仓库名时报错
-	if _, err := app.ImportProject("https://example.com/..", root); err == nil {
+	// 无法从地址推断项目名且未填写时报错
+	if _, err := app.ImportProject("https://example.com/..", root, ""); err == nil {
 		t.Fatal("expected error for undeducible repo name")
 	}
 }

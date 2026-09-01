@@ -227,10 +227,11 @@ func (a *App) CreateProject(projectDir, name string) (string, error) {
 	return dir, nil
 }
 
-// ImportProject 从 Git 地址克隆仓库到项目根目录 projectDir 下的同名子目录
-//（仓库名取自 URL 最后一段），克隆完成后若目录内没有 linglong.yaml，
-// 则把空模板（templates/empty）复制进去，返回项目目录绝对路径并记入最近项目。
-func (a *App) ImportProject(gitURL, projectDir string) (string, error) {
+// ImportProject 把 Git 仓库克隆到项目根目录 projectDir 下的 <name> 子目录。
+// name 可传空字符串，此时自动取 Git 地址最后一段作为项目名；也可自定义项目名。
+// 克隆完成后若目录内没有 linglong.yaml，则把空模板（templates/empty）复制进去，
+// 返回项目目录绝对路径并记入最近项目。
+func (a *App) ImportProject(gitURL, projectDir, name string) (string, error) {
 	gitURL = strings.TrimSpace(gitURL)
 	if gitURL == "" {
 		return "", fmt.Errorf("Git 地址不能为空")
@@ -238,9 +239,19 @@ func (a *App) ImportProject(gitURL, projectDir string) (string, error) {
 	if strings.HasPrefix(gitURL, "-") {
 		return "", fmt.Errorf("非法的 Git 地址：%s", gitURL)
 	}
-	name := repoNameFromURL(gitURL)
+	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", fmt.Errorf("无法从 Git 地址推断出项目名：%s", gitURL)
+		// 未指定项目名时从 Git 地址推断仓库名。
+		name = repoNameFromURL(gitURL)
+		if name == "" {
+			return "", fmt.Errorf("无法从 Git 地址推断出项目名，请手动填写：%s", gitURL)
+		}
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("项目名不能包含 / 或 \\ 字符")
+	}
+	if name == "." || name == ".." {
+		return "", fmt.Errorf("非法的项目名：%s", name)
 	}
 	root, err := expandHome(projectDir)
 	if err != nil {

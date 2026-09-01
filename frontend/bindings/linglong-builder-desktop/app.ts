@@ -74,12 +74,13 @@ export function HomeDir(): $CancellablePromise<string> {
 }
 
 /**
- * ImportProject 从 Git 地址克隆仓库到项目根目录 projectDir 下的同名子目录
- * （仓库名取自 URL 最后一段），克隆完成后若目录内没有 linglong.yaml，
- * 则把空模板（templates/empty）复制进去，返回项目目录绝对路径并记入最近项目。
+ * ImportProject 把 Git 仓库克隆到项目根目录 projectDir 下的 <name> 子目录。
+ * name 可传空字符串，此时自动取 Git 地址最后一段作为项目名；也可自定义项目名。
+ * 克隆完成后若目录内没有 linglong.yaml，则把空模板（templates/empty）复制进去，
+ * 返回项目目录绝对路径并记入最近项目。
  */
-export function ImportProject(gitURL: string, projectDir: string): $CancellablePromise<string> {
-    return $Call.ByID(1383033121, gitURL, projectDir);
+export function ImportProject(gitURL: string, projectDir: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(1383033121, gitURL, projectDir, name);
 }
 
 /**

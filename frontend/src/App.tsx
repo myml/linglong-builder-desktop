@@ -394,9 +394,9 @@ export default function App() {
     refreshRecent()
   }
 
-  /** 导入页：git clone 到保存位置下的同名子目录，读取（或补上的空模板）linglong.yaml 进入向导。 */
-  const handleImport = async (gitUrl: string) => {
-    const dir = await importProject(projectRoot, gitUrl)
+  /** 导入页：git clone 到保存位置下的 name 子目录（name 留空则自动取地址最后一段），读取（或补上的空模板）linglong.yaml 进入向导。 */
+  const handleImport = async (gitUrl: string, name: string) => {
+    const dir = await importProject(projectRoot, gitUrl, name)
     // 克隆后仓库可能自带 linglong.yaml；缺省时后端已补空模板，此处统一读取解析。
     let next: BuilderState
     try {
