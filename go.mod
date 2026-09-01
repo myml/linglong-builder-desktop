@@ -1,4 +1,4 @@
-module wails-desktop
+module linglong-builder-desktop
 
 go 1.25.0
 

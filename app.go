@@ -130,16 +130,16 @@ const recentLimit = 10
 // 避免写入真实用户配置目录。
 var recentFilePathOverride string
 
-// recentFile 返回最近项目记录文件路径（~/.config/linglong-builder/recent.json）。
+// recentFile 返回最近项目记录文件路径（~/.config/linglong-builder-desktop/recent.json）。
 func recentFile() string {
 	if recentFilePathOverride != "" {
 		return recentFilePathOverride
 	}
 	if dir, err := os.UserConfigDir(); err == nil {
-		return filepath.Join(dir, "linglong-builder", "recent.json")
+		return filepath.Join(dir, "linglong-builder-desktop", "recent.json")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".linglong-builder", "recent.json")
+	return filepath.Join(home, ".linglong-builder-desktop", "recent.json")
 }
 
 func loadRecent() []RecentProject {

@@ -3,11 +3,11 @@
 //
 // v3 不再注入 v2 的 window.go / window.runtime 全局对象，改为：
 //   - 方法绑定：由 `wails3 generate bindings` 生成到 frontend/bindings/，此处
-//     通过 `import { App } from '../../bindings/wails-desktop'` 调用
+//     通过 `import { App } from '../../bindings/linglong-builder-desktop'` 调用
 //   - 事件：使用 @wailsio/runtime 的 Events.On
 //   - 桌面环境检测：@wailsio/runtime 的 System.IsDesktop()（检测 window._wails）
 
-import { App } from '../../bindings/wails-desktop'
+import { App } from '../../bindings/linglong-builder-desktop'
 import { Events, System } from '@wailsio/runtime'
 import { generateYaml, profileContent } from './generate'
 import type { BuilderState } from './types'

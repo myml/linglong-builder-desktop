@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=linglong-builder
-Exec=linglong-builder
-Icon=linglong-builder
+Name=linglong-builder-desktop
+Exec=linglong-builder-desktop
+Icon=linglong-builder-desktop
 Categories=Development;
 Terminal=false
 Keywords=wails

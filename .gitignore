@@ -2,8 +2,9 @@
 bin
 .task
 build/bin
-build/linux/appimage/build
+# AppImage 构建中间产物（保留 build.sh 源码脚本）
+build/linux/appimage/*
+!build/linux/appimage/build.sh
 # Frontend
 frontend/dist
 frontend/node_modules
-wails-desktop

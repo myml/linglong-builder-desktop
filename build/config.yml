@@ -7,7 +7,7 @@ version: '3'
 info:
   companyName: "Linglong Builder" # The name of the company
   productName: "Linglong 工程构建器" # The name of the application
-  productIdentifier: "org.deepin.linglong-builder" # The unique product identifier
+  productIdentifier: "org.deepin.linglong-builder-desktop" # The unique product identifier
   description: "基于如意玲珑（linglong）的图形化工程构建工具" # The application description
   copyright: "(c) 2025, Linglong Builder" # Copyright text
   comments: "Linglong Builder Desktop" # Comments

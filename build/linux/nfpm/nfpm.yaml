@@ -3,26 +3,26 @@
 #
 # The lines below are called `modelines`. See `:help modeline`
 
-name: "demo"
+name: "linglong-builder-desktop"
 arch: ${GOARCH}
 platform: "linux"
 version: "0.1.0"
 section: "default"
 priority: "extra"
-maintainer: ${GIT_COMMITTER_NAME} <${GIT_COMMITTER_EMAIL}>
-description: "A demo application"
-vendor: "My Company"
-homepage: "https://wails.io"
+maintainer: Linglong Team <linglong@deepin.org>
+description: "Linglong 工程构建器 —— 玲珑格式应用的图形化构建工具"
+vendor: "Linglong"
+homepage: "https://linyaps.org.cn/"
 license: "MIT"
 release: "1"
 
 contents:
-  - src: "./bin/demo"
-    dst: "/usr/local/bin/demo"
+  - src: "./bin/linglong-builder-desktop"
+    dst: "/usr/local/bin/linglong-builder-desktop"
   - src: "./build/appicon.png"
-    dst: "/usr/share/icons/hicolor/128x128/apps/demo.png"
-  - src: "./build/linux/demo.desktop"
-    dst: "/usr/share/applications/demo.desktop"
+    dst: "/usr/share/icons/hicolor/128x128/apps/linglong-builder-desktop.png"
+  - src: "./build/linux/linglong-builder-desktop.desktop"
+    dst: "/usr/share/applications/linglong-builder-desktop.desktop"
 
 # Default dependencies for the GTK4 + WebKitGTK 6.0 stack (Ubuntu 24.04+ / Debian 13+)
 depends:
