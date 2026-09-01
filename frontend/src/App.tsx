@@ -13,6 +13,7 @@ import { Separator } from '@/components/ui/separator'
 import { StepIndicator, STEPS } from '@/components/Stepper'
 import { StepHome } from '@/components/StepHome'
 import { StepCreate } from '@/components/StepCreate'
+import { StepImport } from '@/components/StepImport'
 import { StepBasic } from '@/components/StepBasic'
 import { StepBuildEnv } from '@/components/StepBuildEnv'
 import { StepSource } from '@/components/StepSource'
@@ -30,6 +31,7 @@ import {
   chooseDirectory,
   createProject,
   getHomeDir,
+  importProject,
   isDesktop,
   listRecentProjects,
   listTemplates,
@@ -94,8 +96,8 @@ export default function App() {
   const [debugLog, setDebugLog] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [toolStatus, setToolStatus] = useState({ available: false, version: '', message: '检查中…' })
-  // 视图：home=首页，create=新建项目（选择模板 + 项目名），wizard=分步向导。
-  const [view, setView] = useState<'home' | 'create' | 'wizard'>('home')
+  // 视图：home=首页，create=新建项目（选择模板 + 项目名），import=导入项目（Git 地址），wizard=分步向导。
+  const [view, setView] = useState<'home' | 'create' | 'import' | 'wizard'>('home')
   // 高级 / 入门：默认入门视图，隐藏 APT 依赖、环境变量、前置命令等高级功能。
   const [advanced, setAdvanced] = useState(false)
   const [recent, setRecent] = useState<RecentProject[]>([])
@@ -354,6 +356,14 @@ export default function App() {
     setView('create')
   }
 
+  /** 首页：导入项目 → 跳转到导入页（输入 Git 地址），克隆后进入向导。 */
+  const handleImportNew = () => {
+    setErrors({})
+    setBuildLog([])
+    setExportLog([])
+    setView('import')
+  }
+
   /** 新建页：更改项目保存位置（根目录），弹出目录选择器，取消时保持不变。 */
   const handleChangeRoot = async () => {
     const dir = await chooseDirectory()
@@ -374,6 +384,30 @@ export default function App() {
     // 所选模板自带高级字段时自动切到高级视图，避免这些配置被隐藏。
     if (hasAdvancedValues(next)) setAdvanced(true)
     setProjectDir(target)
+    setStep(0)
+    setErrors({})
+    setBuildLog([])
+    setExportLog([])
+    setRunOnce(false)
+    deployedProfile.current = null
+    setView('wizard')
+    refreshRecent()
+  }
+
+  /** 导入页：git clone 到保存位置下的同名子目录，读取（或补上的空模板）linglong.yaml 进入向导。 */
+  const handleImport = async (gitUrl: string) => {
+    const dir = await importProject(projectRoot, gitUrl)
+    // 克隆后仓库可能自带 linglong.yaml；缺省时后端已补空模板，此处统一读取解析。
+    let next: BuilderState
+    try {
+      const yaml = await readProject(dir)
+      next = parseProject(yaml)
+    } catch {
+      next = blankState()
+    }
+    setState(next)
+    if (hasAdvancedValues(next)) setAdvanced(true)
+    setProjectDir(dir)
     setStep(0)
     setErrors({})
     setBuildLog([])
@@ -448,6 +482,7 @@ export default function App() {
             recent={recent}
             root={projectRoot}
             onCreateNew={handleCreateNew}
+            onImportNew={handleImportNew}
             onOpenExisting={handleOpenExisting}
             onOpenRecent={handleOpenRecent}
           />
@@ -459,6 +494,15 @@ export default function App() {
             root={projectRoot}
             onBack={goHome}
             onCreate={handleCreate}
+            onChangeRoot={handleChangeRoot}
+          />
+        </main>
+      ) : view === 'import' ? (
+        <main className="flex-1">
+          <StepImport
+            root={projectRoot}
+            onBack={goHome}
+            onImport={handleImport}
             onChangeRoot={handleChangeRoot}
           />
         </main>

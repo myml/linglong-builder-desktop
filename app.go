@@ -227,6 +227,82 @@ func (a *App) CreateProject(projectDir, name string) (string, error) {
 	return dir, nil
 }
 
+// ImportProject 从 Git 地址克隆仓库到项目根目录 projectDir 下的同名子目录
+//（仓库名取自 URL 最后一段），克隆完成后若目录内没有 linglong.yaml，
+// 则把空模板（templates/empty）复制进去，返回项目目录绝对路径并记入最近项目。
+func (a *App) ImportProject(gitURL, projectDir string) (string, error) {
+	gitURL = strings.TrimSpace(gitURL)
+	if gitURL == "" {
+		return "", fmt.Errorf("Git 地址不能为空")
+	}
+	if strings.HasPrefix(gitURL, "-") {
+		return "", fmt.Errorf("非法的 Git 地址：%s", gitURL)
+	}
+	name := repoNameFromURL(gitURL)
+	if name == "" {
+		return "", fmt.Errorf("无法从 Git 地址推断出项目名：%s", gitURL)
+	}
+	root, err := expandHome(projectDir)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, name)
+	if _, err := os.Stat(dir); err == nil {
+		return "", fmt.Errorf("目录已存在：%s，请换一个保存位置", dir)
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	out, err := runCommand("git", "clone", gitURL, dir)
+	if err != nil {
+		return "", fmt.Errorf("git clone 失败：%s", strings.TrimSpace(out))
+	}
+	// 仓库根目录缺少 linglong.yaml 时补一个空模板，保证克隆下来的项目可直接进入向导。
+	if _, err := os.Stat(filepath.Join(dir, "linglong.yaml")); os.IsNotExist(err) {
+		if _, err := a.ApplyTemplate("empty", dir); err != nil {
+			return "", fmt.Errorf("仓库缺少 linglong.yaml，且复制空模板失败：%w", err)
+		}
+	}
+	recordRecent(dir)
+	return dir, nil
+}
+
+// repoNameFromURL 从 Git 地址推断仓库名：去掉查询串/片段与结尾的 ".git"，
+// 取路径最后一段；兼容 scp 风格地址（git@host:org/repo.git）。
+// 只有 host 没有路径段（如 https://example.com）时无法推断，返回空字符串。
+func repoNameFromURL(u string) string {
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	u = strings.TrimRight(u, "/")
+	u = strings.TrimSuffix(u, ".git")
+
+	var seg string
+	if i := strings.Index(u, "://"); i >= 0 {
+		// 标准 URL（http/https/ssh/git/file…）：取 host 之后的路径段。
+		rest := u[i+3:]
+		if j := strings.Index(rest, "/"); j >= 0 {
+			seg = rest[j+1:]
+		} else {
+			return "" // host-only，没有路径段
+		}
+	} else if i := strings.Index(u, ":"); i >= 0 {
+		// scp 风格 git@host:org/repo 或 git@host:repo。
+		seg = u[i+1:]
+	} else {
+		// 本地路径：直接取最后一段。
+		seg = u
+	}
+	if i := strings.LastIndex(seg, "/"); i >= 0 {
+		seg = seg[i+1:]
+	}
+	seg = strings.TrimSpace(seg)
+	if seg == "" || seg == "." || seg == ".." {
+		return ""
+	}
+	return seg
+}
+
 // OpenProject 打开一个已存在的项目目录（目录内需有 linglong.yaml），返回绝对路径并记入最近项目。
 func (a *App) OpenProject(dir string) (string, error) {
 	dir, err := expandHome(dir)

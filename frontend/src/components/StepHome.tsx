@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { FolderOpen, History, Plus } from 'lucide-react'
+import { FolderOpen, GitPullRequest, History, Plus } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -19,6 +19,7 @@ export function StepHome({
   recent,
   root,
   onCreateNew,
+  onImportNew,
   onOpenExisting,
   onOpenRecent,
 }: {
@@ -27,6 +28,8 @@ export function StepHome({
   root: string
   /** 点击「新建项目」跳转到新建页（选择模板 + 项目名）。 */
   onCreateNew: () => void
+  /** 点击「导入项目」跳转到导入页（输入 Git 地址）。 */
+  onImportNew: () => void
   onOpenExisting: () => Promise<void>
   onOpenRecent: (dir: string) => Promise<void>
 }) {
@@ -61,6 +64,18 @@ export function StepHome({
         <CardContent>
           <Button size="lg" disabled={busy} onClick={onCreateNew}>
             <Plus /> 新建项目
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>导入项目</CardTitle>
+          <CardDescription>输入 Git 仓库地址，将克隆到 {root} 下并进入构建向导；仓库没有 linglong.yaml 时自动补一个空模板。</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button size="lg" disabled={busy} onClick={onImportNew}>
+            <GitPullRequest /> 导入项目
           </Button>
         </CardContent>
       </Card>

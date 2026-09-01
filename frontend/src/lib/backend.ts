@@ -137,6 +137,17 @@ export async function createProject(projectDir: string, name: string): Promise<s
   throw new Error('当前为浏览器模式，无法创建项目目录。')
 }
 
+/**
+ * 导入项目：把 gitUrl 克隆到根目录 projectDir 下的同名子目录（仓库名取自 URL 最后一段），
+ * 克隆后若仓库没有 linglong.yaml 会自动补一个空模板，返回项目目录绝对路径。
+ */
+export async function importProject(projectDir: string, gitUrl: string): Promise<string> {
+  if (System.IsDesktop()) {
+    return App.ImportProject(projectDir, gitUrl)
+  }
+  throw new Error('当前为浏览器模式，无法克隆 Git 仓库。')
+}
+
 /** 打开已有项目目录（目录内需有 linglong.yaml），返回绝对路径。 */
 export async function openProject(dir: string): Promise<string> {
   if (System.IsDesktop()) {

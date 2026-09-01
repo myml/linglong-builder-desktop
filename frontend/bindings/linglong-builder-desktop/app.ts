@@ -74,6 +74,15 @@ export function HomeDir(): $CancellablePromise<string> {
 }
 
 /**
+ * ImportProject 从 Git 地址克隆仓库到项目根目录 projectDir 下的同名子目录
+ * （仓库名取自 URL 最后一段），克隆完成后若目录内没有 linglong.yaml，
+ * 则把空模板（templates/empty）复制进去，返回项目目录绝对路径并记入最近项目。
+ */
+export function ImportProject(gitURL: string, projectDir: string): $CancellablePromise<string> {
+    return $Call.ByID(1383033121, gitURL, projectDir);
+}
+
+/**
  * ListRecentProjects 返回最近项目列表（过滤掉已不存在的目录，按最近使用时间倒序）。
  */
 export function ListRecentProjects(): $CancellablePromise<$models.RecentProject[] | null> {
