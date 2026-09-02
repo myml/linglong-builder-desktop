@@ -11,7 +11,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -36,10 +36,8 @@ export function Build(projectDir: string, content: string, debug: boolean): $Can
 /**
  * CheckTool reports whether the local ll-builder CLI is available and its version.
  */
-export function CheckTool(): $CancellablePromise<{ [_ in string]?: any }> {
-    return $Call.ByID(318013017).then(($result: any) => {
-        return $$createType0($result);
-    });
+export function CheckTool(): $CancellablePromise<{ [_ in string]?: any } | null> {
+    return $Call.ByID(318013017);
 }
 
 /**
@@ -85,33 +83,37 @@ export function HomeDir(): $CancellablePromise<string> {
 }
 
 /**
+ * ImportProject 把 Git 仓库克隆到项目根目录 projectDir 下的 <name> 子目录。
+ * name 可传空字符串，此时自动取 Git 地址最后一段作为项目名；也可自定义项目名。
+ * 克隆完成后若目录内没有 linglong.yaml，则把空模板（templates/empty）复制进去，
+ * 返回项目目录绝对路径并记入最近项目。
+ */
+export function ImportProject(gitURL: string, projectDir: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(1383033121, gitURL, projectDir, name);
+}
+
+/**
  * ListDirectory 列出目录 dir 下的一级子项，目录排在文件之前、各自按名称排序，
  * 返回每项的绝对路径。用于服务端模式下的目录浏览（无系统对话框可用）。
  * 隐藏条目（名称以 "." 开头，如 .cache、.config）会被过滤掉，避免浏览列表被无关目录占满。
  * 入口以 expandHome 展开 "~"，并校验目标确实是一个可读目录。
  */
-export function ListDirectory(dir: string): $CancellablePromise<$models.DirEntry[]> {
-    return $Call.ByID(3882022436, dir).then(($result: any) => {
-        return $$createType2($result);
-    });
+export function ListDirectory(dir: string): $CancellablePromise<$models.DirEntry[] | null> {
+    return $Call.ByID(3882022436, dir);
 }
 
 /**
  * ListRecentProjects 返回最近项目列表（过滤掉已不存在的目录，按最近使用时间倒序）。
  */
-export function ListRecentProjects(): $CancellablePromise<$models.RecentProject[]> {
-    return $Call.ByID(4290737504).then(($result: any) => {
-        return $$createType4($result);
-    });
+export function ListRecentProjects(): $CancellablePromise<$models.RecentProject[] | null> {
+    return $Call.ByID(4290737504);
 }
 
 /**
  * ListTemplates 扫描 templates/ 下所有模板目录，返回每个模板的 linglong.yaml 内容。
  */
-export function ListTemplates(): $CancellablePromise<$models.TemplateInfo[]> {
-    return $Call.ByID(479751508).then(($result: any) => {
-        return $$createType6($result);
-    });
+export function ListTemplates(): $CancellablePromise<$models.TemplateInfo[] | null> {
+    return $Call.ByID(479751508);
 }
 
 /**
@@ -152,10 +154,8 @@ export function Run(projectDir: string, content: string, debug: boolean): $Cance
  * 前端 runtime 的 System.IsDesktop() 在服务端模式下也会返回 true（因为 OS 是 linux），
  * 因此需要这个显式查询来判断是否处于 headless 的服务端模式。
  */
-export function RuntimeInfo(): $CancellablePromise<{ [_ in string]?: string }> {
-    return $Call.ByID(1014147495).then(($result: any) => {
-        return $$createType7($result);
-    });
+export function RuntimeInfo(): $CancellablePromise<{ [_ in string]?: string } | null> {
+    return $Call.ByID(1014147495);
 }
 
 /**
@@ -173,13 +173,3 @@ export function SaveProfile(projectDir: string, profile: string): $CancellablePr
 export function SaveProject(projectDir: string, content: string): $CancellablePromise<string> {
     return $Call.ByID(1642150229, projectDir, content);
 }
-
-// Private type creation functions
-const $$createType0 = $Create.Map($Create.Any, $Create.Any);
-const $$createType1 = $models.DirEntry.createFrom;
-const $$createType2 = $Create.Array($$createType1);
-const $$createType3 = $models.RecentProject.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = $models.TemplateInfo.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = $Create.Map($Create.Any, $Create.Any);

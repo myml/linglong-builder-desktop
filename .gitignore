@@ -11,3 +11,6 @@ frontend/node_modules
 
 # go build 在项目根目录生成的未命名二进制
 /linglong-builder-desktop
+
+# git worktree（独立分支的隔离工作区，内容归属各自分支，不入库）
+/worktree/
