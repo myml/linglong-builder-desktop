@@ -29,8 +29,10 @@ React + shadcn-ui 界面，并把「构建」「导出」按钮接入本机的
 | `Export(dir, content, icon string, debug bool) (string)` | 保存 yaml 后执行 `ll-builder export`（可选 `--icon`）；`debug=true` 时注入调试环境变量 |
 
 前端通过 `frontend/src/lib/backend.ts` 封装调用：
-- 方法绑定从 `frontend/bindings/wails-desktop/` 导入（`import { App } from '../../bindings/wails-desktop'`）
-- 桌面环境检测用 `@wailsio/runtime` 的 `System.IsDesktop()`
+- 方法绑定从 `frontend/bindings/linglong-builder-desktop/` 导入（`import { App } from '../../bindings/linglong-builder-desktop'`）
+- 后端是否可调用用 `hasWailsBackend()`（检查 `window._wails`）判断；
+  区分桌面 / 无头服务端模式用后端 `RuntimeInfo()`（`System.IsDesktop()`
+  在服务端模式下不可靠，详见 `backend.ts` 文件头注释）
 - 命令实时日志用 `Events.On('cmd:log', ...)`，后端 `app.Event.Emit("cmd:log", logType, line)`
 - 非桌面环境（纯浏览器）自动回退为浏览器模式
 
@@ -123,8 +125,11 @@ LINYAPS_BACKTRACE=true LINYAPS_LOG_LEVEL=DEBUG ll-builder export -f linglong.yam
 
 ### 6. 改 Go 绑定后的注意事项
 
-- 修改 `app.go` 的绑定方法签名后，运行 `wails3 generate bindings` 重新生成
+- 修改 `app.go` 的绑定方法签名后，运行 `wails3 generate bindings -ts` 重新生成
   `frontend/bindings/` 的类型绑定（含事件类型支持）
+- **必须带 `-ts`**：wails v3.0.0-beta.15 的生成器默认输出 `.js`（JSDoc 类型注解），
+  只有 `-ts` 才会生成与项目一致的 `.ts`（`frontend/bindings/*.ts`）。漏掉 `-ts` 时
+  生成器的 `-clean` 会先删掉现有 `.ts` 再写 `.js`，造成大范围 diff。
 - WebKitGTK 窗口对 HMR 的可靠性有限：改动 Go / 前端后，建议重启 `wails3 dev`，
   或直接刷新第 2 节的浏览器页面
 
@@ -152,7 +157,7 @@ wails3 build
 | 绑定对象 | `Bind: []interface{}{app}` | `application.NewService(&App{...})`（service 模式） |
 | 事件 | `runtime.EventsEmit(ctx, "cmd:log", ...)` | `app.Event.Emit("cmd:log", ...)` |
 | 目录选择 | `runtime.OpenDirectoryDialog(ctx, ...)` | `app.Dialog.OpenFile().CanChooseDirectories(true).PromptForSingleSelection()` |
-| 前端绑定 | `window.go.main.App.*`（`frontend/wailsjs`） | `import { App } from '../bindings/wails-desktop'`（`wails3 generate bindings`） |
+| 前端绑定 | `window.go.main.App.*`（`frontend/wailsjs`） | `import { App } from '../bindings/linglong-builder-desktop'`（`wails3 generate bindings -ts`） |
 | 前端 runtime | `window.runtime` | `@wailsio/runtime`（`Events.On` / `System.IsDesktop`） |
 | 项目配置 | `wails.json` | `Taskfile.yml` + `build/config.yml` |
 | 命令 | `wails dev` / `wails build` | `wails3 dev` / `wails3 build` |

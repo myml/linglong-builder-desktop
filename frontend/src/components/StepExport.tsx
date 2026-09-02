@@ -24,7 +24,7 @@ export function StepExport({
   running,
   exporting,
   runOnce,
-  isDesktop,
+  hasWailsBackend,
   exportLog,
   advanced,
 }: {
@@ -35,7 +35,7 @@ export function StepExport({
   running: boolean
   exporting: boolean
   runOnce: boolean
-  isDesktop: boolean
+  hasWailsBackend: boolean
   exportLog: string[]
   advanced: boolean
 }) {
@@ -94,7 +94,7 @@ export function StepExport({
       </Card>
 
       <div className="flex items-center justify-between">
-        <Button size="lg" variant="outline" onClick={onRun} disabled={running || exporting || !isDesktop}>
+        <Button size="lg" variant="outline" onClick={onRun} disabled={running || exporting || !hasWailsBackend}>
           {running ? <Loader2 className="animate-spin" /> : <Play />}
           {running ? '运行中…' : '测试运行'}
         </Button>
@@ -104,7 +104,7 @@ export function StepExport({
               <Button
                 size="lg"
                 onClick={onExport}
-                disabled={running || exporting || !isDesktop || !runOnce}
+                disabled={running || exporting || !hasWailsBackend || !runOnce}
               >
                 {exporting ? <Loader2 className="animate-spin" /> : <Download />}
                 {exporting ? '导出中…' : '导出'}

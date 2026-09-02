@@ -17,6 +17,7 @@ import { StepBasic } from '@/components/StepBasic'
 import { StepBuildEnv } from '@/components/StepBuildEnv'
 import { StepSource } from '@/components/StepSource'
 import { StepExport } from '@/components/StepExport'
+import { DirectoryPicker } from '@/components/DirectoryPicker'
 import { YamlPreview } from '@/components/YamlPreview'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { applyTemplate, parseProject, parseTemplates } from '@/lib/templates'
@@ -30,13 +31,14 @@ import {
   chooseDirectory,
   createProject,
   getHomeDir,
-  isDesktop,
+  hasWailsBackend,
   listRecentProjects,
   listTemplates,
   openProject,
   openProjectDialog,
   openProjectDir,
   readProject,
+  runtimeMode,
   runApp,
   runBuild,
   runExport,
@@ -102,6 +104,10 @@ export default function App() {
   // 项目根目录（新建项目创建在这里）；项目目录指向当前实际项目文件夹。
   const [projectRoot, setProjectRoot] = useState(DEFAULT_DIR)
   const [projectDir, setProjectDir] = useState(DEFAULT_DIR)
+  // 服务端模式的目录浏览弹窗：project=打开已有项目，root=选择新建项目保存位置。
+  const [picker, setPicker] = useState<'project' | 'root' | null>(null)
+  // 全局提示（如打开非有效项目目录失败），显示在页面顶部；以时间戳为 key 触发重复提示。
+  const [notice, setNotice] = useState<{ text: string; key: number } | null>(null)
 
   // 用后端返回的真实家目录拼出绝对路径，替代字面 "~/"。
   useEffect(() => {
@@ -145,7 +151,7 @@ export default function App() {
   // 环境变量 / 前置命令变动时（或选择模板、打开项目填充时），自动把两者合并
   // 成项目目录里的 profile 文件（环境变量在前、前置命令在后），供 build 的 profile 段拷贝。
   useEffect(() => {
-    if (view !== 'wizard' || !isDesktop()) return
+    if (view !== 'wizard' || !hasWailsBackend()) return
     const profile = profileContent(state)
     const t = setTimeout(() => {
       saveProfile(projectDir, profile).catch(() => {})
@@ -330,20 +336,25 @@ export default function App() {
 
   /** 把已有项目读入向导：反向解析 linglong.yaml，直接进入基础信息步骤（向导不含模板选择）。 */
   const openProjectIntoWizard = async (dir: string) => {
-    const yaml = await readProject(dir)
-    const next = parseProject(yaml)
-    setState(next)
-    // 项目自带入门视图隐藏的高级字段时，自动切到高级视图，避免配置被藏起来。
-    if (hasAdvancedValues(next)) setAdvanced(true)
-    setProjectDir(dir)
-    setStep(0)
-    setErrors({})
-    setBuildLog([])
-    setExportLog([])
-    setRunOnce(false)
-    deployedProfile.current = null
-    setView('wizard')
-    refreshRecent()
+    try {
+      const yaml = await readProject(dir)
+      const next = parseProject(yaml)
+      setState(next)
+      // 项目自带入门视图隐藏的高级字段时，自动切到高级视图，避免配置被藏起来。
+      if (hasAdvancedValues(next)) setAdvanced(true)
+      setProjectDir(dir)
+      setStep(0)
+      setErrors({})
+      setBuildLog([])
+      setExportLog([])
+      setRunOnce(false)
+      deployedProfile.current = null
+      setView('wizard')
+      refreshRecent()
+    } catch (e) {
+      // 目录里没有 linglong.yaml（或后端读取失败）：给出明确提示，避免静默失败。
+      setNotice({ text: `打开项目失败：${e instanceof Error ? e.message : String(e)}`, key: Date.now() })
+    }
   }
 
   /** 首页：新建项目 → 跳转到新建页（选择模板 + 项目名），创建后进入向导。 */
@@ -354,8 +365,12 @@ export default function App() {
     setView('create')
   }
 
-  /** 新建页：更改项目保存位置（根目录），弹出目录选择器，取消时保持不变。 */
+  /** 新建页：更改项目保存位置（根目录）。桌面版弹系统对话框，服务端模式用目录浏览弹窗，取消时保持不变。 */
   const handleChangeRoot = async () => {
+    if ((await runtimeMode()) === 'server') {
+      setPicker('root')
+      return
+    }
     const dir = await chooseDirectory()
     if (dir) setProjectRoot(dir)
   }
@@ -365,7 +380,7 @@ export default function App() {
     const dir = await createProject(projectRoot, name)
     // 只有「新建项目」才把整个模板目录复制进项目目录（打开已有项目不复制，避免覆盖）。
     let target = dir
-    if (isDesktop() && templateId) {
+    if (hasWailsBackend() && templateId) {
       target = await applyTemplateDir(templateId, dir)
     }
     const def = templates.find((x) => x.id === templateId)
@@ -384,8 +399,12 @@ export default function App() {
     refreshRecent()
   }
 
-  /** 首页：打开现有项目 → 系统目录选择器。 */
+  /** 首页：打开现有项目。桌面版弹系统对话框，服务端模式用目录浏览弹窗。 */
   const handleOpenExisting = async () => {
+    if ((await runtimeMode()) === 'server') {
+      setPicker('project')
+      return
+    }
     const dir = await openProjectDialog()
     if (dir) await openProjectIntoWizard(dir)
   }
@@ -442,6 +461,24 @@ export default function App() {
         </div>
       </header>
 
+      {notice && (
+        <div
+          key={notice.key}
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+        >
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            className="cursor-pointer rounded p-0.5 hover:bg-destructive/20"
+            onClick={() => setNotice(null)}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {view === 'home' ? (
         <main className="flex-1">
           <StepHome
@@ -496,7 +533,7 @@ export default function App() {
                 running={running}
                 exporting={exporting}
                 runOnce={runOnce}
-                isDesktop={isDesktop()}
+                hasWailsBackend={hasWailsBackend()}
                 exportLog={exportLog}
                 advanced={advanced}
               />
@@ -518,6 +555,29 @@ export default function App() {
           </footer>
         </>
       )}
+
+      {/* 服务端模式（headless）下没有系统对话框，用目录浏览弹窗替代。
+          默认从家目录开始浏览（DirectoryPicker 内调用 HomeDir）。 */}
+      <DirectoryPicker
+        open={picker !== null}
+        title={
+          picker === 'project'
+            ? '打开已有项目（服务端模式）'
+            : '选择新建项目保存位置（服务端模式）'
+        }
+        confirmLabel={picker === 'project' ? '打开此目录' : '选择此目录'}
+        requireProject={picker === 'project'}
+        onConfirm={(dir) => {
+          const kind = picker
+          setPicker(null)
+          if (kind === 'project') {
+            openProjectIntoWizard(dir)
+          } else if (kind === 'root' && dir) {
+            setProjectRoot(dir)
+          }
+        }}
+        onCancel={() => setPicker(null)}
+      />
     </div>
   )
 }

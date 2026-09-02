@@ -5,12 +5,64 @@
 //   - 方法绑定：由 `wails3 generate bindings` 生成到 frontend/bindings/，此处
 //     通过 `import { App } from '../../bindings/linglong-builder-desktop'` 调用
 //   - 事件：使用 @wailsio/runtime 的 Events.On
-//   - 桌面环境检测：@wailsio/runtime 的 System.IsDesktop()（检测 window._wails）
+//   - 后端可用性：判断 window._wails 是否存在（desktop 与 server 模式都有，
+//     纯浏览器 dev 没有）。⚠️ 不要用 @wailsio/runtime 的 System.IsDesktop()：
+//     server 模式不注入 window._wails.environment，会导致它误判为 false。
 
 import { App } from '../../bindings/linglong-builder-desktop'
-import { Events, System } from '@wailsio/runtime'
+import type { DirEntry } from '../../bindings/linglong-builder-desktop'
+import { Events } from '@wailsio/runtime'
 import { generateYaml, profileContent } from './generate'
 import type { BuilderState } from './types'
+
+// Wails 在 desktop 与 server 模式下都会向 window 注入 _wails 对象
+// （server 模式只注入 invoke/clientId 等，不注入 environment）。
+declare global {
+  interface Window {
+    _wails?: Record<string, unknown>
+  }
+}
+
+export type { DirEntry } from '../../bindings/linglong-builder-desktop'
+
+export type RuntimeMode = 'desktop' | 'server' | 'browser'
+
+/**
+ * 当前是否有 Wails 后端可调用（desktop 或 server 模式都为 true，纯浏览器 dev 为 false）。
+ * 判断依据是 window._wails 注入对象存在与否——注意不要用 System.IsDesktop()，
+ * 因为 server 模式下它没有注入 environment，会错误返回 false（详见文件头注释）。
+ */
+export function hasWailsBackend(): boolean {
+  return typeof window !== 'undefined' && !!window._wails
+}
+
+/**
+ * 查询后端运行模式：
+ * - desktop：桌面版（有原生窗口，可用系统对话框）
+ * - server：服务端模式（headless HTTP 服务，无原生窗口，需用目录浏览列表替代对话框）
+ * - browser：纯浏览器模式（无 Wails 后端）
+ *
+ * System.IsDesktop()/IsServer() 在 server 模式下都会误判（见文件头注释），
+ * 因此必须显式走后端查询才能区分 desktop 与 server。
+ */
+export async function runtimeMode(): Promise<RuntimeMode> {
+  try {
+    const info = (await App.RuntimeInfo()) ?? {}
+    return info['mode'] === 'server' ? 'server' : 'desktop'
+  } catch {
+    return 'browser'
+  }
+}
+
+/** 列出目录 dir 下的一级子项（目录优先、按名称排序）。浏览器模式返回空列表。 */
+export async function listDirectory(dir: string): Promise<DirEntry[]> {
+  if (!hasWailsBackend()) return []
+  try {
+    return (await App.ListDirectory(dir)) ?? []
+  } catch {
+    return []
+  }
+}
 
 export interface ToolStatus {
   available: boolean
@@ -42,7 +94,7 @@ export interface RecentProject {
 export function subscribeCommandLog(
   onLog: (logType: string, line: string) => void,
 ): () => void {
-  if (!System.IsDesktop()) return () => {}
+  if (!hasWailsBackend()) return () => {}
   const off = Events.On('cmd:log', (ev) => {
     const data = ev.data
     const [logType, line] = Array.isArray(data)
@@ -53,17 +105,13 @@ export function subscribeCommandLog(
   return off
 }
 
-export function isDesktop(): boolean {
-  return typeof window !== 'undefined' && System.IsDesktop()
-}
-
 /**
  * Resolve the user's home directory via the backend so paths are absolute and
  * never rely on a literal "~" prefix. Returns '' when the Wails backend is not
  * present (plain browser mode).
  */
 export async function getHomeDir(): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     try {
       return (await App.HomeDir() || '').trim()
     } catch {
@@ -75,7 +123,7 @@ export async function getHomeDir(): Promise<string> {
 
 /** Check whether the local ll-builder tool is installed. */
 export async function checkTool(): Promise<ToolStatus> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     try {
       const status = (await App.CheckTool()) ?? {}
       return {
@@ -96,7 +144,7 @@ export async function checkTool(): Promise<ToolStatus> {
 
 /** 从后端获取模板列表（每个模板的 id + linglong.yaml 内容）。浏览器模式返回空列表。 */
 export async function listTemplates(): Promise<TemplateInfo[]> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     try {
       return (await App.ListTemplates()) ?? []
     } catch {
@@ -111,7 +159,7 @@ export async function listTemplates(): Promise<TemplateInfo[]> {
  * 浏览器模式无法写磁盘，会抛错。
  */
 export async function applyTemplateDir(templateId: string, projectDir: string): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.ApplyTemplate(templateId, projectDir)
   }
   throw new Error('当前为浏览器模式，无法把模板目录复制到磁盘。')
@@ -119,7 +167,7 @@ export async function applyTemplateDir(templateId: string, projectDir: string): 
 
 /** 最近打开/创建的项目列表（浏览器模式返回空）。 */
 export async function listRecentProjects(): Promise<RecentProject[]> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     try {
       return (await App.ListRecentProjects()) ?? []
     } catch {
@@ -131,7 +179,7 @@ export async function listRecentProjects(): Promise<RecentProject[]> {
 
 /** 在根目录 projectDir 下创建名为 name 的新项目子目录，返回绝对路径。 */
 export async function createProject(projectDir: string, name: string): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.CreateProject(projectDir, name)
   }
   throw new Error('当前为浏览器模式，无法创建项目目录。')
@@ -139,7 +187,7 @@ export async function createProject(projectDir: string, name: string): Promise<s
 
 /** 打开已有项目目录（目录内需有 linglong.yaml），返回绝对路径。 */
 export async function openProject(dir: string): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.OpenProject(dir)
   }
   throw new Error('当前为浏览器模式，无法打开项目目录。')
@@ -147,7 +195,7 @@ export async function openProject(dir: string): Promise<string> {
 
 /** 弹出系统目录选择框选择已有项目目录，取消时返回空字符串。 */
 export async function openProjectDialog(): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.OpenProjectDialog()
   }
   return ''
@@ -155,7 +203,7 @@ export async function openProjectDialog(): Promise<string> {
 
 /** 弹出系统目录选择框选择保存位置，取消时返回空字符串。 */
 export async function chooseDirectory(): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.ChooseDirectory()
   }
   return ''
@@ -163,15 +211,27 @@ export async function chooseDirectory(): Promise<string> {
 
 /** 读取项目目录中的 linglong.yaml 内容。 */
 export async function readProject(dir: string): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.ReadProject(dir)
   }
   throw new Error('当前为浏览器模式，无法读取项目目录。')
 }
 
+/** 检查目录下是否存在 linglong.yaml（服务端模式目录弹窗确认前校验有效项目用）。 */
+export async function hasLinglongYaml(dir: string): Promise<boolean> {
+  if (hasWailsBackend()) {
+    try {
+      return Boolean(await App.HasLinglongYaml(dir))
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
 /** 把 yaml 内容写入项目目录，返回文件绝对路径。 */
 export async function saveProject(dir: string, content: string): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.SaveProject(dir, content)
   }
   throw new Error('当前为浏览器模式，无法写入项目目录。')
@@ -179,7 +239,7 @@ export async function saveProject(dir: string, content: string): Promise<string>
 
 /** 把 profile 内容写入项目目录（空内容时删除已有 profile）。 */
 export async function saveProfile(dir: string, profile: string): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.SaveProfile(dir, profile)
   }
   throw new Error('当前为浏览器模式，无法写入 profile 文件。')
@@ -187,7 +247,7 @@ export async function saveProfile(dir: string, profile: string): Promise<string>
 
 /** 用系统默认文件管理器打开项目目录。 */
 export async function openProjectDir(dir: string): Promise<string> {
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     return App.OpenProjectDir(dir)
   }
   throw new Error('当前为浏览器模式，无法调用系统文件管理器。')
@@ -195,7 +255,7 @@ export async function openProjectDir(dir: string): Promise<string> {
 
 async function syncProfile(dir: string, state: BuilderState): Promise<void> {
   const profile = profileContent(state)
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     try {
       await App.SaveProfile(dir, profile)
     } catch {
@@ -207,7 +267,7 @@ async function syncProfile(dir: string, state: BuilderState): Promise<void> {
 /** Run `ll-builder build` on the generated linglong.yaml. debug 为 true 时注入调试环境变量。 */
 export async function runBuild(dir: string, state: BuilderState, debug: boolean): Promise<string> {
   const yaml = generateYaml(state)
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     await syncProfile(dir, state)
     return App.Build(dir, yaml, debug)
   }
@@ -218,7 +278,7 @@ export async function runBuild(dir: string, state: BuilderState, debug: boolean)
 /** Run `ll-builder run` to test the generated app. debug 为 true 时注入调试环境变量。 */
 export async function runApp(dir: string, state: BuilderState, debug: boolean): Promise<string> {
   const yaml = generateYaml(state)
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     await syncProfile(dir, state)
     return App.Run(dir, yaml, debug)
   }
@@ -229,7 +289,7 @@ export async function runApp(dir: string, state: BuilderState, debug: boolean): 
 /** Run `ll-builder export` on the generated linglong.yaml. debug 为 true 时注入调试环境变量。 */
 export async function runExport(dir: string, state: BuilderState, debug: boolean): Promise<string> {
   const yaml = generateYaml(state)
-  if (System.IsDesktop()) {
+  if (hasWailsBackend()) {
     await syncProfile(dir, state)
     return App.Export(dir, yaml, debug)
   }

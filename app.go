@@ -102,10 +102,17 @@ func copyEmbedDir(srcFS fs.FS, src, dst string) error {
 	})
 }
 
-// expandHome 展开一个开头的 "~/" 为当前用户家目录，并做路径清理。
+// expandHome 展开一个 "~" 或 "~/..." 前缀为当前用户家目录，并做路径清理。
 func expandHome(p string) (string, error) {
 	if p == "" {
 		return ".", nil
+	}
+	if p == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return home, nil
 	}
 	if strings.HasPrefix(p, "~/") {
 		home, err := os.UserHomeDir()
@@ -242,9 +249,21 @@ func (a *App) OpenProject(dir string) (string, error) {
 
 // OpenProjectDialog 弹出系统目录选择框让用户选择一个已有项目目录，
 // 返回项目目录绝对路径；用户取消时返回空字符串。
+// requireDesktop 判断当前运行环境是否为桌面版（有图形界面）。
+// 以 -tags server 构建的服务端模式没有原生窗口，系统对话框不可用。
+func requireDesktop() error {
+	if application.System.IsServer() {
+		return fmt.Errorf("当前为服务端模式（无图形界面），无法弹出系统目录选择框")
+	}
+	return nil
+}
+
 func (a *App) OpenProjectDialog() (string, error) {
 	if a.app == nil {
 		return "", fmt.Errorf("application 未初始化")
+	}
+	if err := requireDesktop(); err != nil {
+		return "", err
 	}
 	dir, err := a.app.Dialog.OpenFile().
 		CanChooseDirectories(true).
@@ -264,6 +283,9 @@ func (a *App) ChooseDirectory() (string, error) {
 	if a.app == nil {
 		return "", fmt.Errorf("application 未初始化")
 	}
+	if err := requireDesktop(); err != nil {
+		return "", err
+	}
 	dir, err := a.app.Dialog.OpenFile().
 		CanChooseDirectories(true).
 		PromptForSingleSelection()
@@ -271,6 +293,92 @@ func (a *App) ChooseDirectory() (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// DirEntry 目录列表中的一项：Name 为子项名称，Path 为绝对路径，IsDir 标记是否目录。
+type DirEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir"`
+}
+
+// RuntimeInfo 返回当前运行环境模式，供前端区分 desktop（桌面版）与 server（服务端模式）。
+// 前端 runtime 的 System.IsDesktop() 在服务端模式下也会返回 true（因为 OS 是 linux），
+// 因此需要这个显式查询来判断是否处于 headless 的服务端模式。
+func (a *App) RuntimeInfo() (map[string]string, error) {
+	mode := "desktop"
+	if application.System.IsServer() {
+		mode = "server"
+	}
+	return map[string]string{"mode": mode}, nil
+}
+
+// ListDirectory 列出目录 dir 下的一级子项，目录排在文件之前、各自按名称排序，
+// 返回每项的绝对路径。用于服务端模式下的目录浏览（无系统对话框可用）。
+// 隐藏条目（名称以 "." 开头，如 .cache、.config）会被过滤掉，避免浏览列表被无关目录占满。
+// 入口以 expandHome 展开 "~"，并校验目标确实是一个可读目录。
+func (a *App) ListDirectory(dir string) ([]DirEntry, error) {
+	dir, err := expandHome(dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("无法访问目录：%w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("不是目录：%s", dir)
+	}
+	names, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("无法读取目录：%w", err)
+	}
+	// 目录与文件分开收集，目录始终排在文件前面。跳过隐藏条目（"." 开头）。
+	var dirs, files []DirEntry
+	for _, e := range names {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if !e.IsDir() {
+			files = append(files, DirEntry{
+				Name:  e.Name(),
+				Path:  filepath.Join(dir, e.Name()),
+				IsDir: false,
+			})
+			continue
+		}
+		dirs = append(dirs, DirEntry{
+			Name:  e.Name(),
+			Path:  filepath.Join(dir, e.Name()),
+			IsDir: true,
+		})
+	}
+	less := func(i, j int) bool {
+		return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name)
+	}
+	sort.Slice(dirs, less)
+	sort.Slice(files, func(i, j int) bool {
+		return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
+	})
+	return append(dirs, files...), nil
+}
+
+// HasLinglongYaml 检查目录下是否存在 linglong.yaml。
+// 服务端模式没有系统对话框，目录浏览弹窗在确认前用它校验所选目录是否为有效项目，
+// 避免选中不含 linglong.yaml 的目录后静默失败。
+func (a *App) HasLinglongYaml(dir string) (bool, error) {
+	dir, err := expandHome(dir)
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Stat(filepath.Join(dir, "linglong.yaml"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // ReadProject 读取项目目录中的 linglong.yaml 内容，供前端反向解析回表单。

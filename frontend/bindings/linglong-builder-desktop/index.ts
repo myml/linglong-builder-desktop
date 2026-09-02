@@ -6,7 +6,8 @@ export {
     App
 };
 
-export type {
+export {
+    DirEntry,
     RecentProject,
     TemplateInfo
 } from "./models.js";
