@@ -144,7 +144,7 @@ export async function createProject(projectDir: string, name: string): Promise<s
  */
 export async function importProject(projectDir: string, gitUrl: string, name: string): Promise<string> {
   if (System.IsDesktop()) {
-    return App.ImportProject(projectDir, gitUrl, name)
+    return App.ImportProject(gitUrl, projectDir, name)
   }
   throw new Error('当前为浏览器模式，无法克隆 Git 仓库。')
 }
