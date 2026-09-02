@@ -44,19 +44,19 @@ export function StepSource({
             <CardDescription>以空格或换行分隔。构建依赖安装到构建环境，运行时依赖安装到运行环境。</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-5 sm:grid-cols-2">
-            <div className="grid gap-1">
+            <div className="flex flex-col gap-1">
               <Label>build_depends</Label>
               <Textarea
-                className="min-h-24 font-mono text-xs"
+                className="min-h-24 flex-1 font-mono text-xs"
                 value={value.aptBuildDepends}
                 placeholder={'qt6-base-dev\ncmake ninja-build'}
                 onChange={(e) => onChange({ aptBuildDepends: e.target.value })}
               />
             </div>
-            <div className="grid gap-1">
+            <div className="flex flex-col gap-1">
             <Label>depends</Label>
             <Textarea
-              className="min-h-24 font-mono text-xs"
+              className="min-h-24 flex-1 font-mono text-xs"
               value={value.aptDepends}
               placeholder={'qt6-base\nlibssl3'}
               onChange={(e) => onChange({ aptDepends: e.target.value })}
@@ -72,19 +72,19 @@ export function StepSource({
           <CardDescription>build 与 install 两部分最终会合并进同一条 build 脚本。</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-5 sm:grid-cols-2">
-          <div className="grid gap-1">
+          <div className="flex flex-col gap-1">
             <Label>build</Label>
             <Textarea
-              className="min-h-40 font-mono text-xs"
+              className="min-h-40 flex-1 font-mono text-xs"
               value={value.buildScript}
               placeholder={'cmake -B build -DCMAKE_INSTALL_PREFIX=$PREFIX\ncmake --build build\ncmake --install build'}
               onChange={(e) => onChange({ buildScript: e.target.value })}
             />
           </div>
-          <div className="grid gap-1">
+          <div className="flex flex-col gap-1">
             <Label>install</Label>
             <Textarea
-              className="min-h-40 font-mono text-xs"
+              className="min-h-40 flex-1 font-mono text-xs"
               value={value.installScript}
               placeholder={'可选：安装阶段脚本（会拼接到 build 末尾）'}
               onChange={(e) => onChange({ installScript: e.target.value })}

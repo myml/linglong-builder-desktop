@@ -56,10 +56,10 @@ export function StepExport({
         <CardContent className="grid gap-5 sm:grid-cols-2">
           {advanced && (
             <>
-              <div className="grid gap-1">
+              <div className="flex flex-col gap-1">
                 <Label>环境变量</Label>
                 <Textarea
-                  className="min-h-28 font-mono text-xs"
+                  className="min-h-28 flex-1 font-mono text-xs"
                   value={value.envVars}
                   placeholder={'# 启动的环境变量，每行一条\nKEY=VALUE'}
                   onChange={(e) => onChange({ envVars: e.target.value })}
@@ -68,10 +68,10 @@ export function StepExport({
                   启动环境变量，每行一条 KEY=VALUE；与前置命令合并为项目里的 profile 文件（构建时安装到 $PREFIX/etc）。
                 </p>
           </div>
-          <div className="grid gap-1">
+          <div className="flex flex-col gap-1">
             <Label>前置命令</Label>
             <Textarea
-              className="min-h-28 font-mono text-xs"
+              className="min-h-28 flex-1 font-mono text-xs"
               value={value.preExec}
               placeholder={'# 启动前的预执行命令\nmkdir -p $HOME/.config/xxx'}
               onChange={(e) => onChange({ preExec: e.target.value })}
