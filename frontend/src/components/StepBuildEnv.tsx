@@ -1,4 +1,5 @@
-import { Plus, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { ChevronDown, ChevronUp, Plus, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -18,7 +19,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+} from '@/components/ui/card'
 import type { BuilderState, SourceItem, SourceKind } from '@/lib/types'
 
 const KIND_LABELS: Record<SourceKind, string> = {
@@ -29,6 +37,9 @@ const KIND_LABELS: Record<SourceKind, string> = {
 }
 
 const ADD_KINDS: SourceKind[] = ['git', 'local', 'archive', 'file']
+
+/** 资源数量超过该阈值时，进入步骤默认收起列表，避免滚动很久才能点到「下一步」等底部按钮。 */
+const COLLAPSE_THRESHOLD = 6
 
 function SourceList({
   items,
@@ -143,6 +154,47 @@ function SourceList({
   )
 }
 
+/** 资源卡片右上角的概览：按类型统计数量，并带展开 / 收起按钮。 */
+function ResourceOverview({
+  items,
+  collapsed,
+  onToggle,
+}: {
+  items: SourceItem[]
+  collapsed: boolean
+  onToggle: () => void
+}) {
+  const counts = useMemo(() => {
+    const c: Record<SourceKind, number> = { git: 0, local: 0, archive: 0, file: 0 }
+    for (const s of items) c[s.kind]++
+    return c
+  }, [items])
+
+  const total = items.length
+  const summary =
+    total === 0
+      ? '暂无资源'
+      : `共 ${total} 项 · ${ADD_KINDS.filter((k) => counts[k] > 0)
+          .map((k) => `${KIND_LABELS[k]} ×${counts[k]}`)
+          .join(' · ')}`
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <span className="text-xs text-muted-foreground">{summary}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+      >
+        {collapsed ? <ChevronDown /> : <ChevronUp />}
+        {collapsed ? '展开' : '收起'}
+      </Button>
+    </div>
+  )
+}
+
 export function StepBuildEnv({
   value,
   onChange,
@@ -152,6 +204,11 @@ export function StepBuildEnv({
   onChange: (patch: Partial<BuilderState>) => void
   advanced: boolean
 }) {
+  // 资源过多时默认收起，减少滚动距离；之后可随时用右上角按钮展开 / 收起。
+  const [sourcesCollapsed, setSourcesCollapsed] = useState(
+    () => value.sources.length > COLLAPSE_THRESHOLD,
+  )
+
   return (
     <div className="grid gap-5">
       <Card>
@@ -195,12 +252,25 @@ export function StepBuildEnv({
             <CardDescription>
               Git 仓库、本地文件、URL 下载的归档 / 文件统称为资源，点击「添加资源」后选择类型。
             </CardDescription>
+            <CardAction>
+              <ResourceOverview
+                items={value.sources}
+                collapsed={sourcesCollapsed}
+                onToggle={() => setSourcesCollapsed((v) => !v)}
+              />
+            </CardAction>
           </CardHeader>
           <CardContent>
-            <SourceList
-              items={value.sources}
-              onItems={(sources) => onChange({ sources })}
-            />
+            {sourcesCollapsed ? (
+              <p className="text-sm text-muted-foreground">
+                已收起 {value.sources.length} 项资源，点击「展开」查看详情。
+              </p>
+            ) : (
+              <SourceList
+                items={value.sources}
+                onItems={(sources) => onChange({ sources })}
+              />
+            )}
           </CardContent>
         </Card>
       )}
