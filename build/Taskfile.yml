@@ -86,12 +86,16 @@ tasks:
       - dist/**/*
     deps:
       - task: install:frontend:deps
-      - task: generate:bindings
-        vars:
-          BUILD_FLAGS:
-            ref: .BUILD_FLAGS
-          OBFUSCATED:
-            ref: .OBFUSCATED
+      # NOTE: 本项目手写维护 frontend/bindings（绑定 ID 为确定性 FNV-1a，
+      # 见 README「绑定」章节）。generate:bindings 在本机 go1.25 下会因
+      # wails 尝试升级到要求 go>=1.26 的 beta.34 而失败，且会覆盖手写
+      # 绑定，故从 dev/build 依赖链中摘除。
+      # - task: generate:bindings
+      #   vars:
+      #     BUILD_FLAGS:
+      #       ref: .BUILD_FLAGS
+      #     OBFUSCATED:
+      #       ref: .OBFUSCATED
     cmds:
       - task: frontend:run
         vars:
