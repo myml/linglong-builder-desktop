@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -155,4 +157,55 @@ func TestValidateLinglongConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// write_file 写坏的 linglong.yaml 必须报错且不落盘。
+func TestToolWriteFileValidatesProjectYAML(t *testing.T) {
+	dir := t.TempDir()
+	app := &App{}
+	// 先写一份合法文件，确认后续失败不会覆盖它。
+	ok := app.executeToolForAI("test-session", dir, "write_file",
+		`{"path":"linglong.yaml","content":`+jsonString(yamlOnlyUI)+`}`)
+	if !strings.Contains(ok, "已写入") {
+		t.Fatalf("合法文件应写入成功：%s", ok)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, "linglong.yaml"))
+	if err != nil {
+		t.Fatalf("读文件：%v", err)
+	}
+
+	bad := app.executeToolForAI("test-session", dir, "write_file",
+		`{"path":"linglong.yaml","content":`+jsonString("package: [\n")+`}`)
+	if !strings.Contains(bad, "校验失败") {
+		t.Fatalf("非法 YAML 应返回校验失败：%s", bad)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "linglong.yaml"))
+	if err != nil {
+		t.Fatalf("读文件：%v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("校验失败时不应改动文件")
+	}
+}
+
+// jsonString 把字符串编码成 JSON 字面量，方便拼 tool 参数。
+func jsonString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }

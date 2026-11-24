@@ -27,3 +27,11 @@ export interface TemplateInfo {
     "id": string;
     "yaml": string;
 }
+
+/**
+ * AIChatMessage AI 对话侧边栏里的一轮消息（role: user / assistant）。
+ */
+export interface AIChatMessage {
+    "role": string;
+    "content": string;
+}

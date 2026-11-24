@@ -66,6 +66,33 @@ export function Export(projectDir: string, content: string, debug: boolean): $Ca
 }
 
 /**
+ * GetAISettings 返回已保存的 AI 配置。API Key 不回传，仅返回是否已配置
+ * （apiKeySet），避免前端/日志泄露密钥。
+ */
+export function GetAISettings(): $CancellablePromise<{ [_ in string]?: string } | null> {
+    return $Call.ByID(84577668);
+}
+
+/**
+ * ListAIModels 请求 {base}/v1/models 获取服务端可用模型列表，供模型下拉框
+ * 使用。baseURL / apiKey 取设置表单当前值（不依赖已保存配置）；部分服务的
+ * 列表接口要求认证，未填 Key 时返回 401/403 并提示先填写 API Key。
+ */
+export function ListAIModels(baseURL: string, apiKey: string): $CancellablePromise<string[]> {
+    return $Call.ByID(2144357321, baseURL, apiKey);
+}
+
+/**
+ * AIChat 在项目目录上做多轮对话：history 为此前的 user / assistant 消息，
+ * 模型可调用工具读取/修改项目文件、执行构建导出。文本增量、思考内容、
+ * 工具进度分别通过 ai:chunk / ai:reason / ai:tool 事件（携带 session）
+ * 实时推送给前端，方法返回本轮最终回复文本。
+ */
+export function AIChat(session: string, dir: string, yamlContent: string, profile: string, kind: string, log: string, history: $models.AIChatMessage[]): $CancellablePromise<string> {
+    return $Call.ByID(2573821225, session, dir, yamlContent, profile, kind, log, history);
+}
+
+/**
  * HasLinglongYaml 检查目录下是否存在 linglong.yaml。
  * 服务端模式没有系统对话框，目录浏览弹窗在确认前用它校验所选目录是否为有效项目，
  * 避免选中不含 linglong.yaml 的目录后静默失败。
@@ -142,6 +169,14 @@ export function ReadProject(dir: string): $CancellablePromise<string> {
 }
 
 /**
+ * StopRun 终止当前「测试运行」进程（ll-builder run 及其进程组）。
+ * 没有在跑的应用时直接返回。
+ */
+export function StopRun(): $CancellablePromise<void> {
+    return $Call.ByID(118575586);
+}
+
+/**
  * Run writes linglong.yaml and runs `ll-builder run` to test the application.
  * debug 为 true 时注入调试环境变量（回溯与调试日志）。输出通过 cmd:log 事件实时推送。
  */
@@ -159,6 +194,14 @@ export function RuntimeInfo(): $CancellablePromise<{ [_ in string]?: string } | 
 }
 
 /**
+ * SaveAISettings 保存 AI 配置并返回保存后的配置视图（同样不回显 API Key）。
+ * apiKey 传空字符串表示保持已有密钥不变，便于前端「只改模型不改密钥」。
+ */
+export function SaveAISettings(baseURL: string, apiKey: string, model: string): $CancellablePromise<{ [_ in string]?: string } | null> {
+    return $Call.ByID(1999356331, baseURL, apiKey, model);
+}
+
+/**
  * SaveProfile 将环境变量与前置命令合并成的 profile 内容写入项目目录的 profile 文件。
  * profile 为空时删除已存在的 profile 文件，避免构建时把残留的旧 profile 拷贝进容器。
  */
@@ -172,4 +215,13 @@ export function SaveProfile(projectDir: string, profile: string): $CancellablePr
  */
 export function SaveProject(projectDir: string, content: string): $CancellablePromise<string> {
     return $Call.ByID(1642150229, projectDir, content);
+}
+
+/**
+ * TestAIConnection 用当前配置发一个最小请求，验证 base_url / API Key /
+ * 模型是否可用。返回 {ok, message}；任何失败都以 ok=false 返回而不是报错，
+ * 前端据此显示状态提示。
+ */
+export function TestAIConnection(): $CancellablePromise<{ [_ in string]?: string } | null> {
+    return $Call.ByID(2968555183);
 }

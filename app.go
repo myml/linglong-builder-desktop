@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,8 +15,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -25,6 +28,10 @@ import (
 // 每推出一行输出触发一次，payload 为 (logType, line)：
 // logType 取值 build / run / export，前端据此路由到对应日志区。
 const cmdLogEvent = "cmd:log"
+
+// runExitEvent 是「测试运行」进程退出事件：payload 为 (code int, errMsg string)，
+// 前端据此把「运行中」状态复位（AI 触发的试运行可能在工具返回后才退出）。
+const runExitEvent = "run:exit"
 
 // templatesFS 嵌入项目根目录 templates/ 下的所有模板（每个模板一个子目录）。
 // 桌面版离线可用；新增模板目录后需重新 wails build 才会被收录。
@@ -501,6 +508,38 @@ func stripANSI(s string) string {
 // 需要访问应用能力（事件、对话框）时通过依赖注入持有的 *application.App 引用。
 type App struct {
 	app *application.App
+
+	// 当前正在运行的「测试运行」进程（ll-builder run）：AI 试运行启动后不结束，
+	// 需要能被 build / export / 手动停止中断，避免多个 ll-builder 抢同一个缓存目录。
+	runMu      sync.Mutex
+	runProc    *commandStream
+	runDir     string
+	runStart   time.Time
+	runStopped bool // 当前/最近一次运行是否被 StopRun 主动终止
+}
+
+// logTail 保存最近的若干行输出（AI 试运行返回给模型的日志摘要用）。
+type logTail struct {
+	mu    sync.Mutex
+	lines []string
+	max   int
+}
+
+func newLogTail(max int) *logTail { return &logTail{max: max} }
+
+func (t *logTail) add(line string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lines = append(t.lines, line)
+	if len(t.lines) > t.max {
+		t.lines = t.lines[len(t.lines)-t.max:]
+	}
+}
+
+func (t *logTail) string() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.Join(t.lines, "\n")
 }
 
 // NewApp creates a new App application struct
@@ -544,6 +583,188 @@ func runCommandInEnv(dir string, extraEnv []string, name string, args ...string)
 // 同时收集完整输出返回，调用方仍可用返回值兜底。logType 用于前端区分
 // 构建 / 运行 / 导出日志。
 func (a *App) runCommandStream(logType, dir string, extraEnv []string, name string, args ...string) (string, error) {
+	cs, err := a.startCommandStream(logType, dir, extraEnv, name, args...)
+	if err != nil {
+		return "", err
+	}
+	err = cs.wait()
+	out := cs.buf.string()
+	if err != nil {
+		return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
+	}
+	return out, nil
+}
+
+// commandStream 是一条已启动、正在流式输出的命令句柄。
+type commandStream struct {
+	cmd    *exec.Cmd
+	buf    *logTail // 输出尾部（有上限，避免长跑应用吃满内存）
+	exited chan struct{}
+	err    error
+	once   sync.Once
+}
+
+// wait 阻塞到命令退出并返回其错误（可被多个 goroutine 同时等待）。
+func (cs *commandStream) wait() error {
+	<-cs.exited
+	return cs.err
+}
+
+// exitCode 返回退出码（被信号杀死时返回 -1）。
+func (cs *commandStream) exitCode() int {
+	err := cs.wait()
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
+}
+
+// 运行态管理：记录当前「测试运行」进程，供 stop 工具与 build/export 前的中断使用。
+
+func (a *App) setRunProc(cs *commandStream, dir string) {
+	a.runMu.Lock()
+	a.runProc = cs
+	a.runDir = dir
+	a.runStart = time.Now()
+	a.runStopped = false
+	a.runMu.Unlock()
+}
+
+// runWasStopped 报告最近一次运行是否是被 StopRun 主动终止的（区分「自己崩溃」与
+// 「用户/AI 主动停止」，避免把正常停止误报成启动失败）。
+func (a *App) runWasStopped() bool {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	return a.runStopped
+}
+
+// currentRun 返回当前在跑的运行进程（没有则 nil）。
+func (a *App) currentRun() *commandStream {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	return a.runProc
+}
+
+// clearRunProc 清除跟踪状态（进程自然退出后调用）。
+func (a *App) clearRunProc(cs *commandStream) {
+	a.runMu.Lock()
+	if a.runProc == cs {
+		a.runProc = nil
+	}
+	a.runMu.Unlock()
+}
+
+// sweepRunProcesses 结束项目目录 dir 下残留的 `ll-builder run` 及其子孙进程
+// （ll-box 容器进程）。ll-builder 会自己 setpgid 脱离进程组，只 kill(-pgid) 会漏，
+// 所以按 /proc 精确匹配「命令行含 ll-builder run 且工作目录是本项目」的进程，
+// 再连同其子孙一起结束，避免留下孤儿容器。
+func (a *App) sweepRunProcesses(dir string) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	self := os.Getpid()
+	cmdline := map[int]string{}
+	ppid := map[int]int{}
+	cwd := map[int]string{}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		cmdline[pid] = strings.ReplaceAll(string(b), "\x00", " ")
+		if st, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat")); err == nil {
+			// stat 格式：pid (comm) state ppid ...，comm 可能含空格，按最后一个 ")" 切。
+			if i := strings.LastIndex(string(st), ")"); i >= 0 {
+				if f := strings.Fields(string(st)[i+1:]); len(f) > 1 {
+					if v, err := strconv.Atoi(f[1]); err == nil {
+						ppid[pid] = v
+					}
+				}
+			}
+		}
+		if l, err := os.Readlink(filepath.Join("/proc", e.Name(), "cwd")); err == nil {
+			cwd[pid] = l
+		}
+	}
+
+	// 只匹配「可执行文件是 ll-builder、第一个参数是 run」且工作目录是本项目的进程：
+	// 绝不按子串匹配（否则会误杀命令行里恰好出现这些字样的 shell/grep）。
+	targets := map[int]bool{}
+	for pid, cl := range cmdline {
+		f := strings.Fields(cl)
+		if len(f) < 2 || filepath.Base(f[0]) != "ll-builder" || f[1] != "run" {
+			continue
+		}
+		if dir != "" && cwd[pid] != dir {
+			continue
+		}
+		targets[pid] = true
+	}
+	// 连同子孙（ll-box、容器里的进程）一起结束。
+	for changed := true; changed; {
+		changed = false
+		for pid, p := range ppid {
+			if !targets[pid] && targets[p] && pid != self {
+				targets[pid] = true
+				changed = true
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	for pid := range targets {
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+	}
+	time.Sleep(300 * time.Millisecond)
+	for pid := range targets {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+// StopRun 终止当前「测试运行」进程及其进程组；没有在跑时返回 nil。
+func (a *App) StopRun() error {
+	a.runMu.Lock()
+	cs := a.runProc
+	a.runProc = nil
+	if cs != nil {
+		a.runStopped = true
+	}
+	a.runMu.Unlock()
+	if cs == nil {
+		return nil
+	}
+	killProcessGroup(cs.cmd)
+	a.sweepRunProcesses(a.runDirOf(cs))
+	return nil
+}
+
+// runDirOf 返回某个运行句柄对应的项目目录（StopRun 清理残留进程用）。
+func (a *App) runDirOf(cs *commandStream) string {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	if a.runProc == cs {
+		return a.runDir
+	}
+	return ""
+}
+
+// maxStreamLines 是命令输出保留的尾部行数（够模型看结论，又不吃内存）。
+const maxStreamLines = 2000
+
+// startCommandStream 启动命令并立即返回句柄：输出逐行经 cmd:log 推送，同时记入
+// 句柄缓冲区。命令在独立进程组里运行（Setpgid），便于「测试运行」这类常驻进程
+// 被整组终止，不留下容器子进程。
+func (a *App) startCommandStream(logType, dir string, extraEnv []string, name string, args ...string) (*commandStream, error) {
 	cmd := exec.Command(name, args...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -551,19 +772,20 @@ func (a *App) runCommandStream(logType, dir string, extraEnv []string, name stri
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return "", err
+		return nil, err
 	}
 
-	var buf bytes.Buffer
+	cs := &commandStream{cmd: cmd, buf: newLogTail(maxStreamLines), exited: make(chan struct{})}
 	var wg sync.WaitGroup
 	consume := func(r io.Reader) {
 		defer wg.Done()
@@ -572,8 +794,7 @@ func (a *App) runCommandStream(logType, dir string, extraEnv []string, name stri
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
 			line := stripANSI(sc.Text())
-			buf.WriteString(line)
-			buf.WriteByte('\n')
+			cs.buf.add(line)
 			if a.app != nil {
 				a.app.Event.Emit(cmdLogEvent, logType, line)
 			}
@@ -583,13 +804,26 @@ func (a *App) runCommandStream(logType, dir string, extraEnv []string, name stri
 	go consume(stdout)
 	go consume(stderr)
 
-	err = cmd.Wait()
-	wg.Wait()
-	out := buf.String()
-	if err != nil {
-		return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
+	go func() {
+		cs.err = cmd.Wait()
+		wg.Wait()
+		close(cs.exited)
+	}()
+	return cs, nil
+}
+
+// killProcessGroup 先 SIGTERM 整个进程组，3 秒内没退出再 SIGKILL。
+func killProcessGroup(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
 	}
-	return out, nil
+	pgid, err := syscall.Getpgid(cmd.Process.Pid)
+	if err != nil {
+		pgid = cmd.Process.Pid
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	time.Sleep(300 * time.Millisecond)
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
 // splitLines 同时按 \n 或 \r 切分行，使进度条用 \r 刷新的一帧也能实时推送，
@@ -698,14 +932,7 @@ func (a *App) Build(projectDir, content string, debug bool) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(target)
-	if debug {
-		debugEnv := []string{
-			"LINYAPS_BACKTRACE=true",
-			"LINYAPS_LOG_LEVEL=DEBUG",
-		}
-		return a.runCommandStream("build", dir, debugEnv, "ll-builder", "build", "-f", filepath.Base(target))
-	}
-	return a.runCommandStream("build", dir, nil, "ll-builder", "build", "-f", filepath.Base(target))
+	return a.runCommandStream("build", dir, debugEnv(debug), "ll-builder", "build", "-f", filepath.Base(target))
 }
 
 // Export writes linglong.yaml and runs `ll-builder export`.
@@ -718,14 +945,7 @@ func (a *App) Export(projectDir, content string, debug bool) (string, error) {
 	}
 	dir := filepath.Dir(target)
 	args := []string{"export", "-f", filepath.Base(target)}
-	if debug {
-		debugEnv := []string{
-			"LINYAPS_BACKTRACE=true",
-			"LINYAPS_LOG_LEVEL=DEBUG",
-		}
-		return a.runCommandStream("export", dir, debugEnv, "ll-builder", args...)
-	}
-	return a.runCommandStream("export", dir, nil, "ll-builder", args...)
+	return a.runCommandStream("export", dir, debugEnv(debug), "ll-builder", args...)
 }
 
 // Run writes linglong.yaml and runs `ll-builder run` to test the application.
@@ -736,12 +956,30 @@ func (a *App) Run(projectDir, content string, debug bool) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(target)
-	if debug {
-		debugEnv := []string{
-			"LINYAPS_BACKTRACE=true",
-			"LINYAPS_LOG_LEVEL=DEBUG",
-		}
-		return a.runCommandStream("run", dir, debugEnv, "ll-builder", "run", "-f", filepath.Base(target))
+	if a.currentRun() != nil {
+		return "", fmt.Errorf("已有应用正在运行，请先停止")
 	}
-	return a.runCommandStream("run", dir, nil, "ll-builder", "run", "-f", filepath.Base(target))
+	cs, err := a.startCommandStream("run", dir, debugEnv(debug), "ll-builder", "run", "-f", filepath.Base(target))
+	if err != nil {
+		return "", err
+	}
+	a.setRunProc(cs, dir)
+	go func() {
+		code := cs.exitCode()
+		stopped := a.runWasStopped()
+		a.clearRunProc(cs)
+		msg := ""
+		if stopped {
+			msg = "已停止"
+		}
+		if a.app != nil {
+			a.app.Event.Emit(runExitEvent, code, msg)
+		}
+	}()
+	err = cs.wait()
+	out := cs.buf.string()
+	if err != nil {
+		return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
+	}
+	return out, nil
 }
