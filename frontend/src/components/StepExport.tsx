@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { Download, Play, Loader2 } from 'lucide-react'
+import { Download, Play, Loader2, Square } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -20,6 +20,7 @@ export function StepExport({
   value,
   onChange,
   onRun,
+  onStop,
   onExport,
   running,
   exporting,
@@ -31,6 +32,7 @@ export function StepExport({
   value: BuilderState
   onChange: (patch: Partial<BuilderState>) => void
   onRun: () => void
+  onStop: () => void
   onExport: () => void
   running: boolean
   exporting: boolean
@@ -94,10 +96,18 @@ export function StepExport({
       </Card>
 
       <div className="flex items-center justify-between">
-        <Button size="lg" variant="outline" onClick={onRun} disabled={running || exporting || !hasWailsBackend}>
-          {running ? <Loader2 className="animate-spin" /> : <Play />}
-          {running ? '运行中…' : '测试运行'}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button size="lg" variant="outline" onClick={onRun} disabled={running || exporting || !hasWailsBackend}>
+            {running ? <Loader2 className="animate-spin" /> : <Play />}
+            {running ? '运行中…' : '测试运行'}
+          </Button>
+          {running && (
+            <Button size="lg" variant="ghost" onClick={onStop} disabled={!hasWailsBackend} title="结束当前运行（ll-builder run）">
+              <Square />
+              停止运行
+            </Button>
+          )}
+        </div>
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>

@@ -288,6 +288,31 @@ export async function runBuild(dir: string, state: BuilderState, debug: boolean)
 }
 
 /** Run `ll-builder run` to test the generated app. debug 为 true 时注入调试环境变量。 */
+/**
+ * 停止当前「测试运行」进程（AI 试运行或用户手动运行都会结束）。
+ */
+export async function stopRun(): Promise<void> {
+  if (!hasWailsBackend()) return
+  await App.StopRun()
+}
+
+/**
+ * 订阅「测试运行」进程退出事件：AI 试运行是等 10 秒返回日志、进程继续跑，
+ * 真正的退出（用户关窗口/被 stop）通过这个事件通知界面复位。
+ */
+export function subscribeRunExit(
+  onExit: (code: number, message: string) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('run:exit', (ev) => {
+    const data = ev.data
+    const [code, message] = Array.isArray(data) ? data : [data, '']
+    onExit(Number(code ?? 0), String(message ?? ''))
+  })
+  return off
+}
+
+/** Run `ll-builder run` on the generated linglong.yaml. debug 为 true 时注入调试环境变量。 */
 export async function runApp(dir: string, state: BuilderState, debug: boolean): Promise<string> {
   const yaml = generateYaml(state)
   if (hasWailsBackend()) {
@@ -316,4 +341,190 @@ export async function runExport(dir: string, state: BuilderState, debug: boolean
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
   return `[浏览器模式] 已下载 linglong.yaml。\n在桌面版中点击「导出」将调用本地 ll-builder export。`
+}
+
+// ---------- AI 服务（OpenAI 兼容接口） ----------
+
+/** AI 对话的一轮消息（与后端 AIChatMessage 对应）。 */
+export interface AIChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+/** 已保存的 AI 配置视图：API Key 不回传，只用 apiKeySet 表示是否已配置。 */
+export interface AISettings {
+  baseURL: string
+  model: string
+  apiKeySet: boolean
+}
+
+/** 把后端返回的 map[string]string 转成 AISettings（浏览器模式返回空配置）。 */
+function toAISettings(raw: { [_ in string]?: string } | null): AISettings {
+  const m = raw ?? {}
+  return {
+    baseURL: m.baseURL ?? '',
+    model: m.model ?? '',
+    apiKeySet: m.apiKeySet === 'true',
+  }
+}
+
+/** 读取已保存的 AI 配置。 */
+export async function getAISettings(): Promise<AISettings> {
+  if (!hasWailsBackend()) return { baseURL: '', model: '', apiKeySet: false }
+  return toAISettings(await App.GetAISettings())
+}
+
+/**
+ * 保存 AI 配置并返回保存后的视图。apiKey 传空字符串表示沿用已保存的密钥
+ * （前端不持有明文，只用于「只改模型不改 Key」）。
+ */
+export async function saveAISettings(
+  baseURL: string,
+  apiKey: string,
+  model: string,
+): Promise<AISettings> {
+  if (!hasWailsBackend()) throw new Error('当前为浏览器模式，无法保存 AI 设置。')
+  return toAISettings(await App.SaveAISettings(baseURL, apiKey, model))
+}
+
+/** 用当前配置发一个最小请求验证连通性；失败也以 ok=false 返回而不是抛错。 */
+export async function testAIConnection(): Promise<{ ok: boolean; message: string }> {
+  if (!hasWailsBackend()) {
+    return { ok: false, message: '当前为浏览器模式，无法测试 AI 连接。' }
+  }
+  const raw = (await App.TestAIConnection()) ?? {}
+  return { ok: raw.ok === 'true', message: raw.message ?? '' }
+}
+
+/**
+ * 请求 {baseURL}/v1/models 拉取服务端模型列表。apiKey 传空时后端会回退用
+ * 已保存的密钥（前端不持有明文）。
+ */
+export async function listAIModels(baseURL: string, apiKey: string): Promise<string[]> {
+  if (!hasWailsBackend()) return []
+  return (await App.ListAIModels(baseURL, apiKey)) ?? []
+}
+
+/**
+ * 与 AI 做多轮对话（右侧边栏）：history 为此前的 user/assistant 消息，
+ * 模型可调用 read_file / list_files / write_file / build / export 工具直接
+ * 操作当前项目。文本增量走 ai:chunk、思考内容走 ai:reason、工具进度走
+ * ai:tool 事件（都带 session），返回本轮最终回复文本。
+ * dir / yaml / profile / kind / log 提供当前项目与最近输出作为上下文。
+ */
+export async function aiChat(
+  session: string,
+  dir: string,
+  yaml: string,
+  profile: string,
+  kind: string,
+  log: string,
+  history: AIChatMessage[],
+): Promise<string> {
+  if (hasWailsBackend()) {
+    return App.AIChat(session, dir, yaml, profile, kind, log, history)
+  }
+  throw new Error('当前为浏览器模式，无法与 AI 对话。')
+}
+
+/**
+ * 订阅后端 AI 对话流式事件（ai:chunk）。后端每推送一段增量文本触发一次，
+ * 回调收到 (session, text)，session 与 aiChat 传入的一致。
+ * 返回取消订阅函数；浏览器模式（无 Wails runtime）下为空操作。
+ */
+export function subscribeAIChunk(
+  onChunk: (session: string, text: string) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('ai:chunk', (ev) => {
+    const data = ev.data
+    const [session, text] = Array.isArray(data)
+      ? data
+      : [data == null ? '' : String(data), '']
+    onChunk(String(session ?? ''), String(text ?? ''))
+  })
+  return off
+}
+
+/**
+ * 订阅后端 AI「开始执行工具」事件（ai:tool:start）。工具真正跑起来之前推送，
+ * 回调收到 (session, toolName)；前端据此把界面切到对应步骤（build → 构建、
+ * export → 导出）并进入运行中状态。
+ * 返回取消订阅函数；浏览器模式（无 Wails runtime）下为空操作。
+ */
+export function subscribeAIToolStart(
+  onStart: (session: string, toolName: string) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('ai:tool:start', (ev) => {
+    const data = ev.data
+    const [session, toolName] = Array.isArray(data)
+      ? data
+      : [data == null ? '' : String(data), '']
+    onStart(String(session ?? ''), String(toolName ?? ''))
+  })
+  return off
+}
+
+/**
+ * 订阅后端 AI 工具执行事件（ai:tool）。后端每执行一个工具触发一次，
+ * 回调收到 (session, toolName, summary)，summary 为执行结果的短摘要
+ * （构建/导出日志已走 cmd:log 推送，这里只展示进度）。
+ * 返回取消订阅函数；浏览器模式（无 Wails runtime）下为空操作。
+ */
+export function subscribeAITool(
+  onTool: (session: string, toolName: string, summary: string) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('ai:tool', (ev) => {
+    const data = ev.data
+    const [session, toolName, summary] = Array.isArray(data)
+      ? data
+      : [data == null ? '' : String(data), '', '']
+    onTool(
+      String(session ?? ''),
+      String(toolName ?? ''),
+      String(summary ?? ''),
+    )
+  })
+  return off
+}
+
+/**
+ * 订阅 AI 给出的快捷选项（ai:options）：payload 为 (session, options[])，
+ * 前端把选项渲染成输入框上方的一排按钮，点一下等于发送该选项文本。
+ */
+export function subscribeAIOptions(
+  onOptions: (session: string, options: string[]) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('ai:options', (ev) => {
+    const data = ev.data
+    const [session, options] = Array.isArray(data)
+      ? data
+      : [data == null ? '' : String(data), []]
+    const list = Array.isArray(options) ? options.map((o) => String(o ?? '')).filter(Boolean) : []
+    onOptions(String(session ?? ''), list)
+  })
+  return off
+}
+
+/**
+ * 订阅后端 AI 推理思考内容事件（ai:reason）。推理模型（如 deepseek-flash）
+ * 在给出答案前会先输出 reasoning_content，后端逐段推送到这里。
+ * 回调收到 (session, text)，session 与 aiChat 传入的一致。
+ * 返回取消订阅函数；浏览器模式（无 Wails runtime）下为空操作。
+ */
+export function subscribeAIReason(
+  onReason: (session: string, text: string) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('ai:reason', (ev) => {
+    const data = ev.data
+    const [session, text] = Array.isArray(data)
+      ? data
+      : [data == null ? '' : String(data), '']
+    onReason(String(session ?? ''), String(text ?? ''))
+  })
+  return off
 }

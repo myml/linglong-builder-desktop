@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Bot,
   ChevronLeft,
   ChevronRight,
   Home,
@@ -18,12 +19,14 @@ import { StepBasic } from '@/components/StepBasic'
 import { StepBuildEnv } from '@/components/StepBuildEnv'
 import { StepSource } from '@/components/StepSource'
 import { StepExport } from '@/components/StepExport'
+import { AiPanel } from '@/components/AiPanel'
+import { AiChatSidebar } from '@/components/AiChatSidebar'
 import { DirectoryPicker } from '@/components/DirectoryPicker'
 import { YamlPreview } from '@/components/YamlPreview'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { applyTemplate, parseProject, parseTemplates } from '@/lib/templates'
 import type { TemplateDef } from '@/lib/templates'
-import { profileContent } from '@/lib/generate'
+import { generateYaml, profileContent } from '@/lib/generate'
 import { blankState } from '@/lib/types'
 import type { BuilderState } from '@/lib/types'
 import {
@@ -45,7 +48,11 @@ import {
   runBuild,
   runExport,
   saveProfile,
+  subscribeAITool,
+  subscribeAIToolStart,
   subscribeCommandLog,
+  subscribeRunExit,
+  stopRun,
 } from '@/lib/backend'
 import type { RecentProject } from '@/lib/backend'
 
@@ -98,14 +105,137 @@ export default function App() {
   const [debugLog, setDebugLog] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [toolStatus, setToolStatus] = useState({ available: false, version: '', message: '检查中…' })
-  // 视图：home=首页，create=新建项目（选择模板 + 项目名），import=导入项目（Git 地址），wizard=分步向导。
-  const [view, setView] = useState<'home' | 'create' | 'import' | 'wizard'>('home')
+  // 视图：home=首页，create=新建项目（选择模板 + 项目名），import=导入项目（Git 地址），wizard=分步向导，ai=AI 服务设置页。
+  const [view, setView] = useState<'home' | 'create' | 'import' | 'wizard' | 'ai'>('home')
+  // 从哪个视图进入 AI 页：返回按钮恢复原视图（向导或首页）。
+  const aiReturnView = useRef<'home' | 'wizard'>('home')
   // 高级 / 入门：默认入门视图，隐藏 APT 依赖、环境变量、前置命令等高级功能。
   const [advanced, setAdvanced] = useState(false)
   const [recent, setRecent] = useState<RecentProject[]>([])
   // 项目根目录（新建项目创建在这里）；项目目录指向当前实际项目文件夹。
   const [projectRoot, setProjectRoot] = useState(DEFAULT_DIR)
   const [projectDir, setProjectDir] = useState(DEFAULT_DIR)
+  // 右侧 AI 对话栏：打开项目后自动出现，可手动收起。
+  const [aiSidebarOpen, setAiSidebarOpen] = useState(true)
+  // AI 正在执行的构建/导出工具（空串表示不是 AI 触发的运行）。
+  // 界面据此自动切到对应步骤，并把 cmd:log 的实时输出写进对应日志区。
+  const aiTool = useRef<'' | 'build' | 'export' | 'run'>('')
+  // 本轮对话里 AI 触发的构建/导出次数 + 最近一次开始时间（用于日志标记与耗时）。
+  const aiBuildCount = useRef(0)
+  const aiExportCount = useRef(0)
+  const aiRunCount = useRef(0)
+  const aiRunStarted = useRef(0)
+  const projectDirRef = useRef(projectDir)
+  projectDirRef.current = projectDir
+
+  // AI 调用 build / export / run 工具时，界面自动跳到对应步骤并同步日志与按钮状态：
+  // - ai:tool:start：build 切「构建」、export/run 切「导出」，按钮进入运行中状态，
+  //   日志区写下「第 N 次开始」；
+  // - cmd:log：AI 期间把输出实时追加到对应日志区（用户自己点的运行由各自 handler
+  //   订阅，这里只在 AI 驱动时接管，避免日志重复）；
+  // - ai:tool（结束）：build/export 复位按钮并写「第 N 次结束：成功（耗时）」；
+  //   run 终止后进程仍在跑，所以保持「运行中」，等 run:exit 事件再复位；
+  // - run:exit：应用真正退出（用户关窗口或被 stop）时复位「运行中」；
+  // - 一轮对话结束（onTurnEnd）：兜底复位，避免中断/报错时状态卡住。
+  useEffect(() => {
+    // 日志标记里的结论可能很长（如 run 的说明），截断显示，完整内容在对话里。
+    const short = (text: string, max = 42) => (text.length > max ? text.slice(0, max) + '…' : text)
+    const labelOf = (name: string) => (name === 'build' ? '构建' : name === 'run' ? '试运行' : '导出')
+    const countOf = (name: string) =>
+      name === 'build' ? aiBuildCount : name === 'run' ? aiRunCount : aiExportCount
+
+    const finishRun = (name: string, summary: string) => {
+      if (aiTool.current !== name) return
+      aiTool.current = ''
+      const secs = ((Date.now() - aiRunStarted.current) / 1000).toFixed(1)
+      const mark = `[AI] ── 第 ${countOf(name).current} 次${labelOf(name)}结束：${short(summary)}（${secs}s）──`
+      if (name === 'build') {
+        setBuilding(false)
+        setBuildLog((prev) => [...prev, mark])
+      } else if (name === 'run') {
+        // 试运行还在跑就保持「运行中」，由 run:exit 复位；已退出则立即复位。
+        if (/正常退出|异常退出|已被停止|启动失败/.test(summary)) setRunning(false)
+        if (/启动成功/.test(summary)) setRunOnce(true)
+        setExportLog((prev) => [...prev, mark])
+      } else {
+        setExporting(false)
+        setExportLog((prev) => [...prev, mark])
+      }
+    }
+
+    const offStart = subscribeAIToolStart((_session, name) => {
+      if (name !== 'build' && name !== 'export' && name !== 'run') return
+      if (!projectDirRef.current.trim()) return
+      aiTool.current = name
+      countOf(name).current += 1
+      aiRunStarted.current = Date.now()
+      setView('wizard')
+      setStep(name === 'build' ? 2 : 3)
+      const mark = `[AI] ── 第 ${countOf(name).current} 次${labelOf(name)}开始 ──`
+      if (name === 'build') {
+        setBuilding(true)
+        setBuildLog((prev) => [...prev, mark])
+      } else if (name === 'run') {
+        setRunning(true)
+        setExportLog((prev) => [...prev, mark])
+      } else {
+        setExporting(true)
+        setExportLog((prev) => [...prev, mark])
+      }
+    })
+    const offDone = subscribeAITool((_session, name, summary) => {
+      // stop 工具：直接把运行态复位。
+      if (name === 'stop') {
+        setRunning(false)
+        setExportLog((prev) => [...prev, `[AI] ── ${summary || '已停止运行'} ──`])
+        return
+      }
+      finishRun(name, summary)
+    })
+    const offLog = subscribeCommandLog((logType, line) => {
+      if (!aiTool.current) return
+      if (logType === 'build') setBuildLog((prev) => [...prev, line])
+      else setExportLog((prev) => [...prev, line])
+    })
+    // 试运行退出（用户关窗口或被 stop）：复位「运行中」。
+    const offRunExit = subscribeRunExit((code, message) => {
+      setRunning(false)
+      const line =
+        message === '已停止'
+          ? '[AI] ── 应用已被停止 ──'
+          : `[AI] ── 应用已退出（退出码 ${code}）──`
+      setExportLog((prev) => [...prev, line])
+    })
+    return () => {
+      offStart()
+      offDone()
+      offLog()
+      offRunExit()
+    }
+  }, [])
+
+  // 对话结束（成功/失败/中断）时兜底复位：AI 触发的构建/导出若还挂着运行态，
+  // 说明这一轮异常结束了，把界面恢复成可操作状态。
+  const resetAIRun = useCallback(() => {
+    aiBuildCount.current = 0
+    aiExportCount.current = 0
+    aiRunCount.current = 0
+    const name = aiTool.current
+    aiTool.current = ''
+    if (name === 'build') {
+      setBuilding(false)
+      setBuildLog((prev) => [...prev, '[AI] ── 构建已结束（本轮对话结束）──'])
+    } else if (name === 'export') {
+      setExporting(false)
+      setExportLog((prev) => [...prev, '[AI] ── 导出已结束（本轮对话结束）──'])
+    }
+    // 试运行本来就会跨轮次继续跑，这里不复位 running。
+  }, [])
+
+  // 打开项目（项目目录变化）后自动展开右侧 AI 对话栏。
+  useEffect(() => {
+    if (projectDir.trim() !== '') setAiSidebarOpen(true)
+  }, [projectDir])
   // 服务端模式的目录浏览弹窗：project=打开已有项目，root=选择新建项目保存位置。
   const [picker, setPicker] = useState<'project' | 'root' | null>(null)
   // 全局提示（如打开非有效项目目录失败），显示在页面顶部；以时间戳为 key 触发重复提示。
@@ -229,6 +359,14 @@ export default function App() {
     } finally {
       unsubscribe()
       setBuilding(false)
+    }
+  }
+
+  const doStopRun = async () => {
+    try {
+      await stopRun()
+    } finally {
+      setRunning(false)
     }
   }
 
@@ -359,6 +497,24 @@ export default function App() {
     }
   }
 
+  /** AI 改过项目文件后：重新读取 linglong.yaml 刷新表单（保持当前步骤与日志）。 */
+  const reloadProjectFromDisk = useCallback(async () => {
+    const dir = projectDir.trim()
+    if (!dir) return
+    try {
+      const yaml = await readProject(dir)
+      const next = parseProject(yaml)
+      setState(next)
+      if (hasAdvancedValues(next)) setAdvanced(true)
+      setNotice({ text: 'AI 已修改项目文件，表单已同步刷新', key: Date.now() })
+    } catch (e) {
+      setNotice({
+        text: `重新读取项目失败：${e instanceof Error ? e.message : String(e)}`,
+        key: Date.now(),
+      })
+    }
+  }, [projectDir])
+
   /** 首页：新建项目 → 跳转到新建页（选择模板 + 项目名），创建后进入向导。 */
   const handleCreateNew = () => {
     setErrors({})
@@ -456,8 +612,23 @@ export default function App() {
     refreshRecent()
   }
 
+  /** 打开 AI 服务设置（侧边栏齿轮入口）。 */
+  const openAISettings = () => {
+    aiReturnView.current = view === 'wizard' ? 'wizard' : 'home'
+    setView('ai')
+  }
+
+  /** 从 AI 页返回之前的视图。 */
+  const backFromAI = () => {
+    setView(aiReturnView.current)
+  }
+
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-5xl flex-col gap-6 p-6">
+    <div
+      className={`mx-auto flex min-h-screen w-full flex-col gap-6 p-6 ${
+        aiSidebarOpen && view === 'wizard' ? 'max-w-[1500px]' : 'max-w-5xl'
+      }`}
+    >
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <div className="flex size-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
@@ -469,6 +640,11 @@ export default function App() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {view === 'wizard' && !aiSidebarOpen && (
+            <Button variant="ghost" size="sm" onClick={() => setAiSidebarOpen(true)} title="打开 AI 对话栏">
+              <Bot /> AI 助手
+            </Button>
+          )}
           <ToolBadge status={toolStatus} />
           {view === 'wizard' && (
             <>
@@ -543,11 +719,17 @@ export default function App() {
             onChangeRoot={handleChangeRoot}
           />
         </main>
+      ) : view === 'ai' ? (
+        <main className="flex-1">
+          <AiPanel onBack={backFromAI} />
+        </main>
       ) : showPreview ? (
         <main className="flex-1">
           <YamlPreview value={state} />
         </main>
       ) : (
+        <div className="flex items-start gap-6">
+          <div className="flex min-w-0 flex-1 flex-col gap-6">
         <>
           <StepIndicator current={step} />
 
@@ -573,6 +755,7 @@ export default function App() {
                 value={state}
                 onChange={patch}
                 onRun={doTestRun}
+                onStop={doStopRun}
                 onExport={doExport}
                 running={running}
                 exporting={exporting}
@@ -598,6 +781,21 @@ export default function App() {
             )}
           </footer>
         </>
+          </div>
+          {aiSidebarOpen && (
+            <AiChatSidebar
+              dir={projectDir}
+              yaml={generateYaml(state)}
+              profile={profileContent(state)}
+              buildLog={buildLog}
+              exportLog={exportLog}
+              onOpenSettings={openAISettings}
+              onProjectChanged={() => void reloadProjectFromDisk()}
+              onTurnEnd={resetAIRun}
+              onClose={() => setAiSidebarOpen(false)}
+            />
+          )}
+        </div>
       )}
 
       {/* 服务端模式（headless）下没有系统对话框，用目录浏览弹窗替代。
@@ -630,18 +828,21 @@ export default function App() {
 function ToolBadge({ status }: { status: { available: boolean; version: string; message: string } }) {
   const ok = status.available
   const label = ok ? `ll-builder ${status.version}` : `ll-builder 未安装${status.message ? `：${status.message}` : ''}`
+  // `ll-builder --version` 输出形如「如意玲珑构建工具版本1.14.0」，界面只显示版本号本体。
+  const versionText = status.version.match(/\d+\.\d+(?:\.\d+)*/)?.[0] ?? status.version.trim()
   return (
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            className="cursor-pointer rounded-full p-1"
+            className="flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
             aria-label={label}
           >
             <span
-              className={`block size-2 rounded-full ${ok ? 'bg-emerald-500' : 'bg-destructive'}`}
+              className={`block size-2 shrink-0 rounded-full ${ok ? 'bg-emerald-500' : 'bg-destructive'}`}
             />
+            <span className="font-mono">{ok ? `ll-builder ${versionText}` : 'll-builder 未安装'}</span>
           </button>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
