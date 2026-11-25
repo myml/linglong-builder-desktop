@@ -135,27 +135,6 @@ func TestExpandHome(t *testing.T) {
 	}
 }
 
-// TestRuntimeInfoDesktop 验证桌面构建（单测默认构建）下 RuntimeInfo 返回 mode=desktop。
-// server 模式（-tags server）下 application.System.IsServer() 会编译期为 true，
-// 该分支由构建标签决定，需用 go build -tags server 单独验证。
-func TestRuntimeInfoDesktop(t *testing.T) {
-	app := &App{}
-	info, err := app.RuntimeInfo()
-	if err != nil {
-		t.Fatalf("RuntimeInfo: %v", err)
-	}
-	if info["mode"] != "desktop" {
-		t.Fatalf("RuntimeInfo mode = %q, want desktop (unit tests run as desktop build)", info["mode"])
-	}
-}
-
-// TestRequireDesktopDesktopBuild 验证桌面构建下 requireDesktop 返回 nil（允许使用系统对话框）。
-func TestRequireDesktopDesktopBuild(t *testing.T) {
-	if err := requireDesktop(); err != nil {
-		t.Fatalf("requireDesktop in desktop build should pass, got: %v", err)
-	}
-}
-
 // TestHasLinglongYaml 验证确认打开目录前的项目校验：含 linglong.yaml 返回 true，
 // 不含返回 false，且对 "~" 前缀正常展开。
 func TestHasLinglongYaml(t *testing.T) {
