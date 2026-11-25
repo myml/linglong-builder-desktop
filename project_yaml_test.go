@@ -166,7 +166,7 @@ func TestToolWriteFileValidatesProjectYAML(t *testing.T) {
 	// 先写一份合法文件，确认后续失败不会覆盖它。
 	ok := app.executeToolForAI("test-session", dir, "write_file",
 		`{"path":"linglong.yaml","content":`+jsonString(yamlOnlyUI)+`}`)
-	if !strings.Contains(ok, "已写入") {
+	if !strings.Contains(ok, "status: ok") {
 		t.Fatalf("合法文件应写入成功：%s", ok)
 	}
 	before, err := os.ReadFile(filepath.Join(dir, "linglong.yaml"))
@@ -176,8 +176,8 @@ func TestToolWriteFileValidatesProjectYAML(t *testing.T) {
 
 	bad := app.executeToolForAI("test-session", dir, "write_file",
 		`{"path":"linglong.yaml","content":`+jsonString("package: [\n")+`}`)
-	if !strings.Contains(bad, "校验失败") {
-		t.Fatalf("非法 YAML 应返回校验失败：%s", bad)
+	if !strings.Contains(bad, "status: blocked") || !strings.Contains(bad, "gate: yaml_syntax") {
+		t.Fatalf("非法 YAML 应返回语法门禁拦截：%s", bad)
 	}
 	after, err := os.ReadFile(filepath.Join(dir, "linglong.yaml"))
 	if err != nil {

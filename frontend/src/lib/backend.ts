@@ -411,6 +411,8 @@ export async function listAIModels(baseURL: string, apiKey: string): Promise<str
  * 操作当前项目。文本增量走 ai:chunk、思考内容走 ai:reason、工具进度走
  * ai:tool 事件（都带 session），返回本轮最终回复文本。
  * dir / yaml / profile / kind / log 提供当前项目与最近输出作为上下文。
+ * notice 为本轮开始前的系统通知（前端自动保存表单后传入，见 App.tsx 的
+ * beforeAISend）：后端把它作为 role=system 消息插在用户消息之前，空串表示无通知。
  */
 export async function aiChat(
   session: string,
@@ -419,10 +421,11 @@ export async function aiChat(
   profile: string,
   kind: string,
   log: string,
+  notice: string,
   history: AIChatMessage[],
 ): Promise<string> {
   if (hasWailsBackend()) {
-    return App.AIChat(session, dir, yaml, profile, kind, log, history)
+    return App.AIChat(session, dir, yaml, profile, kind, log, notice, history)
   }
   throw new Error('当前为浏览器模式，无法与 AI 对话。')
 }
@@ -486,6 +489,81 @@ export function subscribeAITool(
       String(toolName ?? ''),
       String(summary ?? ''),
     )
+  })
+  return off
+}
+
+/**
+ * AI 通过工具写 linglong.yaml 后，后端按字段比对出的一条变动（ai:config 事件的
+ * changes 数组元素）：
+ * - field：yaml 字段名（如 package.version）
+ * - label：界面展示用的中文字段名（如「版本号」）
+ * - step：该字段所在向导步骤（0 基础信息、1 构建环境、2 构建、3 导出）
+ * - stateKey：对应 BuilderState 的键名，便于前端定位/高亮
+ * - op：新增 add / 修改 update / 删除 remove
+ */
+export interface AIConfigChange {
+  field: string
+  label: string
+  step: number
+  stateKey: string
+  op: 'add' | 'update' | 'remove'
+}
+
+/** 把后端 event payload 里的一条变动归一化；形状不合法的条目丢弃。 */
+function toAIConfigChange(raw: unknown): AIConfigChange | null {
+  if (!raw || typeof raw !== 'object') return null
+  const m = raw as Record<string, unknown>
+  const op = m.op === 'add' ? 'add' : m.op === 'remove' ? 'remove' : 'update'
+  const step = Number(m.step)
+  return {
+    field: String(m.field ?? ''),
+    label: String(m.label ?? ''),
+    step: Number.isFinite(step) ? step : 0,
+    stateKey: String(m.stateKey ?? ''),
+    op,
+  }
+}
+
+/**
+ * 订阅后端「AI 改动了 linglong.yaml」事件（ai:config）：payload 为
+ * (session, changes)，changes 见 AIConfigChange。后端写盘前会做门禁校验，
+ * 通过后把字段级变动推给前端，前端据此切到对应步骤、刷新表单。
+ * 返回取消订阅函数；浏览器模式（无 Wails runtime）下为空操作。
+ */
+export function subscribeAIConfig(
+  onConfig: (session: string, changes: AIConfigChange[]) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('ai:config', (ev) => {
+    const data = ev.data
+    const [session, rawChanges] = Array.isArray(data) ? data : [data, []]
+    const changes = Array.isArray(rawChanges)
+      ? rawChanges
+          .map((c) => toAIConfigChange(c))
+          .filter((c): c is AIConfigChange => c !== null)
+      : []
+    onConfig(String(session ?? ''), changes)
+  })
+  return off
+}
+
+/**
+ * 订阅后端「写盘门禁拦截」事件（ai:gate）：payload 为 (session, gate, message)，
+ * gate 为拦截规则标识，message 为给用户看的原因（如「缺少安装脚本」）。
+ * AI 的工具写入被拦下时触发，前端在对话里以警示提示行展示。
+ * 返回取消订阅函数；浏览器模式（无 Wails runtime）下为空操作。
+ */
+export function subscribeAIGate(
+  onGate: (session: string, gate: string, message: string) => void,
+): () => void {
+  if (!hasWailsBackend()) return () => {}
+  const off = Events.On('ai:gate', (ev) => {
+    const data = ev.data
+    const [session, gate, message] = Array.isArray(data)
+      ? data
+      : [data == null ? '' : String(data), '', '']
+    onGate(String(session ?? ''), String(gate ?? ''), String(message ?? ''))
   })
   return off
 }

@@ -87,9 +87,15 @@ export function ListAIModels(baseURL: string, apiKey: string): $CancellablePromi
  * 模型可调用工具读取/修改项目文件、执行构建导出。文本增量、思考内容、
  * 工具进度分别通过 ai:chunk / ai:reason / ai:tool 事件（携带 session）
  * 实时推送给前端，方法返回本轮最终回复文本。
+ *
+ * notice 是本轮开始前的系统通知（前端在发消息前把表单内容自动写盘后传入，
+ * 空字符串表示没有通知）：后端会把它作为一条 role=system 消息插在本轮用户
+ * 消息之前，让模型知道磁盘内容已经和表单同步，应以磁盘为准修改文件。
+ * 参数顺序必须与 Go 端
+ * AIChat(session, dir, yamlContent, profile, kind, log, notice, history) 一致。
  */
-export function AIChat(session: string, dir: string, yamlContent: string, profile: string, kind: string, log: string, history: $models.AIChatMessage[]): $CancellablePromise<string> {
-    return $Call.ByID(2573821225, session, dir, yamlContent, profile, kind, log, history);
+export function AIChat(session: string, dir: string, yamlContent: string, profile: string, kind: string, log: string, notice: string, history: $models.AIChatMessage[]): $CancellablePromise<string> {
+    return $Call.ByID(2573821225, session, dir, yamlContent, profile, kind, log, notice, history);
 }
 
 /**

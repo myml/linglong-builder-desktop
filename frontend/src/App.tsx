@@ -48,6 +48,8 @@ import {
   runBuild,
   runExport,
   saveProfile,
+  saveProject,
+  subscribeAIConfig,
   subscribeAITool,
   subscribeAIToolStart,
   subscribeCommandLog,
@@ -127,6 +129,14 @@ export default function App() {
   const aiRunStarted = useRef(0)
   const projectDirRef = useRef(projectDir)
   projectDirRef.current = projectDir
+  // 磁盘上 linglong.yaml 当前内容的快照：项目没有「保存」按钮，表单只在构建/导出/
+  // 试运行时才写盘。发消息给 AI 前用它判断表单是否有未保存的修改（有则先自动写盘），
+  // 避免 AI 按旧磁盘内容覆盖用户编辑，或用户点构建把 AI 的修改覆盖回去。
+  // 更新时机：读到项目、build/export/run 成功、重新读盘、自动保存成功。
+  const savedYamlRef = useRef('')
+  // 最近一次 ai:config 的「AI 修改了：…」提示文案：本轮结束时 onProjectChanged 还会
+  // 再读一次盘，沿用它避免把更具体的提示覆盖成通用文案。
+  const aiConfigNoticeRef = useRef('')
 
   // AI 调用 build / export / run 工具时，界面自动跳到对应步骤并同步日志与按钮状态：
   // - ai:tool:start：build 切「构建」、export/run 切「导出」，按钮进入运行中状态，
@@ -344,6 +354,8 @@ export default function App() {
     })
     try {
       const out = await runBuild(projectDir, state, debugLog)
+      // runBuild 会把这份 generateYaml(state) 写入项目目录：记录磁盘当前内容。
+      savedYamlRef.current = generateYaml(state)
       deployedProfile.current = profileContent(state)
       setBuildLog((prev) => [
         ...prev,
@@ -395,6 +407,7 @@ export default function App() {
         ])
         try {
           await runBuild(projectDir, state, debugLog)
+          savedYamlRef.current = generateYaml(state)
           deployedProfile.current = currentProfile
           setExportLog((prev) => [
             ...prev,
@@ -409,6 +422,7 @@ export default function App() {
         }
       }
       const out = await runApp(projectDir, state, debugLog)
+      savedYamlRef.current = generateYaml(state)
       setRunOnce(true)
       setExportLog((prev) => [
         ...prev,
@@ -443,6 +457,8 @@ export default function App() {
     })
     try {
       const out = await runExport(projectDir, state, debugLog)
+      // runExport 同样会把这份 generateYaml(state) 写入项目目录。
+      savedYamlRef.current = generateYaml(state)
       setExportLog((prev) => [
         ...prev,
         '[ll-builder] 导出调用完成。',
@@ -478,6 +494,7 @@ export default function App() {
   const openProjectIntoWizard = async (dir: string) => {
     try {
       const yaml = await readProject(dir)
+      savedYamlRef.current = yaml
       const next = parseProject(yaml)
       setState(next)
       // 项目自带入门视图隐藏的高级字段时，自动切到高级视图，避免配置被藏起来。
@@ -497,16 +514,24 @@ export default function App() {
     }
   }
 
-  /** AI 改过项目文件后：重新读取 linglong.yaml 刷新表单（保持当前步骤与日志）。 */
-  const reloadProjectFromDisk = useCallback(async () => {
+  /**
+   * AI 改过项目文件后：重新读取 linglong.yaml 刷新表单（保持当前步骤与日志）。
+   * noticeText 用于替换默认的顶部提示（如 ai:config 带来的「AI 修改了：…」）。
+   */
+  const reloadProjectFromDisk = useCallback(async (noticeText?: string) => {
     const dir = projectDir.trim()
     if (!dir) return
     try {
       const yaml = await readProject(dir)
+      // 磁盘内容变了：同步快照，避免下一次发消息前把它当成「未保存修改」再写一遍。
+      savedYamlRef.current = yaml
       const next = parseProject(yaml)
       setState(next)
       if (hasAdvancedValues(next)) setAdvanced(true)
-      setNotice({ text: 'AI 已修改项目文件，表单已同步刷新', key: Date.now() })
+      setNotice({
+        text: noticeText ?? 'AI 已修改项目文件，表单已同步刷新',
+        key: Date.now(),
+      })
     } catch (e) {
       setNotice({
         text: `重新读取项目失败：${e instanceof Error ? e.message : String(e)}`,
@@ -514,6 +539,49 @@ export default function App() {
       })
     }
   }, [projectDir])
+
+  /**
+   * 发消息给 AI 之前调用：表单与磁盘（savedYamlRef）不一致时先把表单内容写盘，
+   * 返回要作为本轮 system 通知传给后端的文本（一致/未打开项目时返回空串）。
+   * 写盘成功 → 告知模型磁盘已与表单一致；失败 → 提醒模型先 read_file 再改。
+   */
+  const beforeAISend = useCallback(async (): Promise<string> => {
+    const dir = projectDir.trim()
+    if (!dir) return ''
+    const yaml = generateYaml(state)
+    if (yaml === savedYamlRef.current) return ''
+    try {
+      await saveProject(dir, yaml)
+      savedYamlRef.current = yaml
+      return '系统通知：本轮开始前，前端已把表单当前内容写入项目目录的 linglong.yaml（磁盘与表单一致）；修改文件时请以磁盘内容为准。'
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      return `系统通知：表单自动保存失败（${reason}），磁盘内容可能落后于表单；修改 linglong.yaml 前请先 read_file 确认。`
+    }
+  }, [projectDir, state])
+
+  // 后端写 linglong.yaml 时做了门禁校验：通过后推 ai:config（字段级变动 + 所在步骤），
+  // 前端据此跳到对应步骤、提示「AI 修改了：…」并重新读盘刷新表单（reload 内同步快照）。
+  useEffect(() => {
+    const off = subscribeAIConfig((_session, changes) => {
+      if (!projectDirRef.current.trim()) return
+      setView('wizard')
+      let noticeText: string | undefined
+      if (changes.length > 0) {
+        // changes 的 step 从 0 开始（0 基础信息、1 构建环境、2 构建、3 导出）。
+        setStep(Math.min(...changes.map((c) => c.step)))
+        const labels = Array.from(
+          new Set(changes.map((c) => c.label.trim()).filter(Boolean)),
+        )
+        if (labels.length > 0) {
+          noticeText = `AI 修改了：${labels.join('、')}`
+          aiConfigNoticeRef.current = noticeText
+        }
+      }
+      void reloadProjectFromDisk(noticeText)
+    })
+    return off
+  }, [reloadProjectFromDisk])
 
   /** 首页：新建项目 → 跳转到新建页（选择模板 + 项目名），创建后进入向导。 */
   const handleCreateNew = () => {
@@ -561,6 +629,9 @@ export default function App() {
     setExportLog([])
     setRunOnce(false)
     deployedProfile.current = null
+    // 新项目目录里的 linglong.yaml 是模板复制过来的，与表单未必一致：
+    // 快照清空，保证发消息给 AI 前一定会先按表单写一次盘。
+    savedYamlRef.current = ''
     setView('wizard')
     refreshRecent()
   }
@@ -570,12 +641,15 @@ export default function App() {
     const dir = await importProject(projectRoot, gitUrl, name)
     // 克隆后仓库可能自带 linglong.yaml；缺省时后端已补空模板，此处统一读取解析。
     let next: BuilderState
+    let diskYaml = ''
     try {
       const yaml = await readProject(dir)
+      diskYaml = yaml
       next = parseProject(yaml)
     } catch {
       next = blankState()
     }
+    savedYamlRef.current = diskYaml
     setState(next)
     if (hasAdvancedValues(next)) setAdvanced(true)
     setProjectDir(dir)
@@ -790,7 +864,13 @@ export default function App() {
               buildLog={buildLog}
               exportLog={exportLog}
               onOpenSettings={openAISettings}
-              onProjectChanged={() => void reloadProjectFromDisk()}
+              onBeforeSend={beforeAISend}
+              onProjectChanged={() => {
+                // 本轮 AI 改过字段时沿用 ai:config 的具体提示，否则用通用文案。
+                const specific = aiConfigNoticeRef.current
+                aiConfigNoticeRef.current = ''
+                void reloadProjectFromDisk(specific || undefined)
+              }}
               onTurnEnd={resetAIRun}
               onClose={() => setAiSidebarOpen(false)}
             />

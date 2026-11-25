@@ -97,7 +97,7 @@ ll-builder build 失败：exit status 1
 `
 	prompt := "这个项目的配置有什么问题？可以读文件确认。\n\n最近一次构建日志：\n" + log
 	start := time.Now()
-	out, err := app.AIChat("live-test", proj, yaml, "", "build", log,
+	out, err := app.AIChat("live-test", proj, yaml, "", "build", log, "",
 		[]AIChatMessage{{Role: "user", Content: prompt}})
 	t.Logf("AIChat took %s", time.Since(start))
 	if err != nil {

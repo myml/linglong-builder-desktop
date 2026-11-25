@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bot, Eraser, Loader2, SendHorizontal, Settings2, Wrench, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,7 @@ import {
   getAISettings,
   saveProfile,
   subscribeAIChunk,
+  subscribeAIGate,
   subscribeAIReason,
   subscribeAIOptions,
   subscribeAITool,
@@ -54,6 +55,8 @@ const TOOL_LABEL: Record<string, string> = {
 }
 
 interface ChatTurn {
+  /** 用户/助手消息没有 kind（与 NoticeTurn 区分）。 */
+  kind?: undefined
   role: 'user' | 'assistant'
   content: string
   /** 思考与工具调用按实际发生顺序交替排列（仅 assistant）。 */
@@ -62,6 +65,25 @@ interface ChatTurn {
   error?: boolean
   /** 正在流式输出中。 */
   pending?: boolean
+}
+
+/**
+ * 只给界面看的提示行（灰色小字）：如「表单已自动保存」「写入被拦截」。
+ * 它不会出现在发给后端的历史里——历史只由 user / assistant 消息组成。
+ */
+interface NoticeTurn {
+  kind: 'notice'
+  content: string
+  /** 后端门禁拦截（ai:gate）：用警示样式展示。 */
+  gate?: boolean
+}
+
+/** 对话里的一条记录：用户/助手消息，或一条界面提示行。 */
+type TimelineTurn = ChatTurn | NoticeTurn
+
+/** 类型守卫：判断是不是只给界面看的提示行。 */
+function isNotice(t: TimelineTurn): t is NoticeTurn {
+  return t.kind === 'notice'
 }
 
 interface AiChatSidebarProps {
@@ -77,6 +99,11 @@ interface AiChatSidebarProps {
   exportLog: string[]
   /** 打开 AI 服务设置页（齿轮入口）。 */
   onOpenSettings: () => void
+  /**
+   * 发送前回调：父组件借此把表单当前内容自动写盘（有变化才写），
+   * 返回要作为本轮系统通知传给后端的文本（空串表示无需通知）。
+   */
+  onBeforeSend?: () => Promise<string>
   /** AI 这一轮改过项目文件后回调：让父组件重新读取 linglong.yaml 刷新表单。 */
   onProjectChanged: () => void
   /** 一轮对话结束（成功/失败/中断都算）回调：父组件据此复位「运行中」状态。 */
@@ -96,11 +123,12 @@ export function AiChatSidebar({
   buildLog,
   exportLog,
   onOpenSettings,
+  onBeforeSend,
   onProjectChanged,
   onTurnEnd,
   onClose,
 }: AiChatSidebarProps) {
-  const [turns, setTurns] = useState<ChatTurn[]>([])
+  const [turns, setTurns] = useState<TimelineTurn[]>([])
   // AI 通过 suggest 工具给的快捷选项：显示在输入框上方，点一下等于发送该文本；
   // 用户如果不点而是自己输入并发送，则清空这些按钮。
   const [quickOptions, setQuickOptions] = useState<string[]>([])
@@ -111,7 +139,23 @@ export function AiChatSidebar({
   const sessionRef = useRef('')
   // 本轮 AI 是否用 write_file 改过项目文件（结束后通知父组件刷新表单）。
   const wroteFilesRef = useRef(false)
+  // 本轮已经展示过的门禁拦截提示（同一 gate + message 只显示 1 次），
+  // 每轮开始 / 结束 / 清空对话时重置。
+  const gateSeenRef = useRef<Set<string>>(new Set())
   const listRef = useRef<HTMLDivElement>(null)
+
+  /** 更新当前正在流式输出的助手消息（流式事件与最终回复共用）。 */
+  const patchPending = useCallback((fn: (t: ChatTurn) => ChatTurn) => {
+    setTurns((ts) => {
+      const idx = ts.findIndex((t) => !isNotice(t) && t.pending)
+      if (idx < 0) return ts
+      const cur = ts[idx]
+      if (isNotice(cur)) return ts
+      const next = ts.slice()
+      next[idx] = fn(cur)
+      return next
+    })
+  }, [])
 
   // 读取已保存的配置状态；从设置页返回时组件重新挂载，会再次读取。
   useEffect(() => {
@@ -122,15 +166,6 @@ export function AiChatSidebar({
 
   // 订阅后端流式事件：只处理当前会话（sessionRef）的增量。
   useEffect(() => {
-    const patchPending = (fn: (t: ChatTurn) => ChatTurn) => {
-      setTurns((ts) => {
-        const idx = ts.findIndex((t) => t.pending)
-        if (idx < 0) return ts
-        const next = ts.slice()
-        next[idx] = fn(next[idx])
-        return next
-      })
-    }
     const offChunk = subscribeAIChunk((session, text) => {
       if (session !== sessionRef.current) return
       patchPending((t) => ({ ...t, content: t.content + text }))
@@ -180,14 +215,27 @@ export function AiChatSidebar({
         return { ...t, items }
       })
     })
+    // 后端写盘门禁拦截（如缺少安装脚本）：在对话里追加一条警示提示行。
+    // 同一轮同一 gate + message 只显示 1 次，避免 AI 反复重试刷屏。
+    const offGate = subscribeAIGate((session, gate, message) => {
+      if (session !== sessionRef.current) return
+      const key = JSON.stringify([gate, message])
+      if (gateSeenRef.current.has(key)) return
+      gateSeenRef.current.add(key)
+      setTurns((ts) => [
+        ...ts,
+        { kind: 'notice', gate: true, content: `⛔ 写入拦截：${message || gate}` },
+      ])
+    })
     return () => {
       offChunk()
       offReason()
       offOptions()
       offToolStart()
       offTool()
+      offGate()
     }
-  }, [])
+  }, [patchPending])
 
   // 新消息或流式输出时自动滚到底部。
   useEffect(() => {
@@ -202,14 +250,15 @@ export function AiChatSidebar({
     // 用户已经用别的方式继续对话了：快捷选项立即失效。
     setQuickOptions([])
 
-    // 发给后端的历史 = 已有对话（去掉错误/空消息）+ 本次用户输入。
+    // 发给后端的历史 = 已有对话（去掉界面提示行 / 错误 / 空消息）+ 本次用户输入。
     const history: AIChatMessage[] = [
       ...turns
-        .filter((t) => !t.error && t.content.trim() !== '')
+        .filter((t): t is ChatTurn => !isNotice(t) && !t.error && t.content.trim() !== '')
         .map((t) => ({ role: t.role, content: t.content })),
       { role: 'user', content: text },
     ]
-    const assistantIdx = turns.length + 1 // 追加 user + pending assistant 之后的索引
+    // 用户消息的插入位置：自动保存的提示行会插在它前面，所以先记下下标。
+    const userIdx = turns.length
     setTurns((ts) => [
       ...ts,
       { role: 'user', content: text },
@@ -217,6 +266,8 @@ export function AiChatSidebar({
     ])
     setBusy(true)
     wroteFilesRef.current = false
+    // 新一轮开始：门禁提示去重集合重置。
+    gateSeenRef.current.clear()
     const session = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     sessionRef.current = session
 
@@ -231,35 +282,50 @@ export function AiChatSidebar({
       } catch {
         // 浏览器模式等场景忽略，不影响对话。
       }
-      const reply = await aiChat(session, dir, yaml, profile, kind, log, history)
-      setTurns((ts) => {
-        const next = ts.slice()
-        if (next[assistantIdx]) {
-          next[assistantIdx] = {
-            ...next[assistantIdx],
-            content: reply || next[assistantIdx].content || '（AI 没有返回内容）',
-            pending: false,
-          }
+      // 再自动保存表单：表单与磁盘不一致时先写盘，避免 AI 按旧磁盘内容覆盖用户的编辑。
+      // onBeforeSend 返回本轮要作为 system 通知传给后端的文本（无需通知时为空串）。
+      let notice = ''
+      if (onBeforeSend) {
+        try {
+          notice = (await onBeforeSend()) ?? ''
+        } catch {
+          // 自动保存本身出问题也不阻塞对话（后端会看到磁盘内容可能过期）。
+          notice = ''
         }
-        return next
-      })
+      }
+      if (notice) {
+        // 界面提示行：只给用户看，不进入上面构造的 history。
+        const failed = notice.includes('自动保存失败')
+        setTurns((ts) => {
+          const next = ts.slice()
+          next.splice(userIdx, 0, {
+            kind: 'notice',
+            content: failed
+              ? '· 表单自动保存失败，磁盘内容可能落后于表单'
+              : '· 表单已自动保存到 linglong.yaml',
+          })
+          return next
+        })
+      }
+      const reply = await aiChat(session, dir, yaml, profile, kind, log, notice, history)
+      patchPending((t) => ({
+        ...t,
+        content: reply || t.content || '（AI 没有返回内容）',
+        pending: false,
+      }))
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      setTurns((ts) => {
-        const next = ts.slice()
-        if (next[assistantIdx]) {
-          next[assistantIdx] = {
-            ...next[assistantIdx],
-            content: `⚠️ ${msg}`,
-            error: true,
-            pending: false,
-          }
-        }
-        return next
-      })
+      patchPending((t) => ({
+        ...t,
+        content: `⚠️ ${msg}`,
+        error: true,
+        pending: false,
+      }))
     } finally {
       setBusy(false)
       sessionRef.current = ''
+      // 本轮结束：门禁提示去重集合重置（下一轮重新展示）。
+      gateSeenRef.current.clear()
       // 无论成功、失败还是中断，都让父组件复位 AI 触发的「运行中」状态。
       onTurnEnd()
       // AI 改过项目文件：通知父组件重新读取 linglong.yaml，让表单/预览即时同步。
@@ -274,6 +340,7 @@ export function AiChatSidebar({
     if (busy) return
     setTurns([])
     setQuickOptions([])
+    gateSeenRef.current.clear()
   }
 
   return (
@@ -343,7 +410,19 @@ export function AiChatSidebar({
         ) : (
           <div className="flex flex-col gap-3">
             {turns.map((t, i) =>
-              t.role === 'user' ? (
+              isNotice(t) ? (
+                // 提示行：灰色小字（门禁拦截用警示色），只是给用户看，不进入模型历史。
+                <div
+                  key={i}
+                  className={
+                    t.gate
+                      ? 'rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive'
+                      : 'px-1 text-xs text-muted-foreground'
+                  }
+                >
+                  {t.content}
+                </div>
+              ) : t.role === 'user' ? (
                 <div key={i} className="flex justify-end">
                   <div className="max-w-[85%] rounded-lg rounded-br-sm bg-primary px-3 py-2 text-sm whitespace-pre-wrap text-primary-foreground">
                     {t.content}

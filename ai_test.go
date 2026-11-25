@@ -128,7 +128,7 @@ func aiMockServer(t *testing.T, status int, body string, check func(req openai.C
 
 // chatWith 是测试里调用 AIChat 的简写：dir 为项目目录，prompt 为用户消息。
 func chatWith(app *App, session, dir, yaml, prompt string) (string, error) {
-	return app.AIChat(session, dir, yaml, "", "", "", []AIChatMessage{{Role: "user", Content: prompt}})
+	return app.AIChat(session, dir, yaml, "", "", "", "", []AIChatMessage{{Role: "user", Content: prompt}})
 }
 
 // TestChatStreamIntegration 验证对话接口的流式输出：system 提示词带项目上下文、
@@ -473,18 +473,18 @@ func TestAIChat(t *testing.T) {
 	}
 
 	// 未配置 AI 服务。
-	if _, err := app.AIChat("s", proj, "", "", "", "", []AIChatMessage{{Role: "user", Content: "hi"}}); err == nil || !strings.Contains(err.Error(), "尚未配置") {
+	if _, err := app.AIChat("s", proj, "", "", "", "", "", []AIChatMessage{{Role: "user", Content: "hi"}}); err == nil || !strings.Contains(err.Error(), "尚未配置") {
 		t.Fatalf("expected unconfigured error, got %v", err)
 	}
 	if _, err := app.SaveAISettings("http://127.0.0.1:1/v1", "sk-test-123", "deepseek-chat"); err != nil {
 		t.Fatal(err)
 	}
 	// 未打开项目。
-	if _, err := app.AIChat("s", "", "", "", "", "", []AIChatMessage{{Role: "user", Content: "hi"}}); err == nil || !strings.Contains(err.Error(), "尚未打开项目") {
+	if _, err := app.AIChat("s", "", "", "", "", "", "", []AIChatMessage{{Role: "user", Content: "hi"}}); err == nil || !strings.Contains(err.Error(), "尚未打开项目") {
 		t.Fatalf("expected no-project error, got %v", err)
 	}
 	// 历史最后一条不是用户消息。
-	if _, err := app.AIChat("s", proj, "", "", "", "", []AIChatMessage{{Role: "assistant", Content: "hi"}}); err == nil || !strings.Contains(err.Error(), "最后一条") {
+	if _, err := app.AIChat("s", proj, "", "", "", "", "", []AIChatMessage{{Role: "assistant", Content: "hi"}}); err == nil || !strings.Contains(err.Error(), "最后一条") {
 		t.Fatalf("expected history error, got %v", err)
 	}
 
@@ -534,7 +534,7 @@ func TestAIChat(t *testing.T) {
 	if _, err := app.SaveAISettings(srv.URL, "sk-test-123", "deepseek-chat"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := app.AIChat("chat-1", proj, "package:\n  name: demo\n", "", "build", "boom", []AIChatMessage{{Role: "user", Content: "帮我看看配置"}})
+	out, err := app.AIChat("chat-1", proj, "package:\n  name: demo\n", "", "build", "boom", "", []AIChatMessage{{Role: "user", Content: "帮我看看配置"}})
 	if err != nil {
 		t.Fatalf("AIChat: %v", err)
 	}

@@ -307,7 +307,8 @@ func normalizeProjectYAML(content string) (string, string, error) {
 
 	note := "顶层 build 已按 builder_ui 重新生成"
 	if strings.TrimSpace(oldBuild) != "" && strings.TrimSpace(composed) != strings.TrimSpace(oldBuild) {
-		note = "顶层 build 已按 builder_ui 重新生成；你写入的 build 内容已被覆盖，" +
+		// G5 要求明确告诉模型「你写的顶层 build 未生效」，避免它以为改对了。
+		note = "顶层 build 已按 builder_ui 重新生成；你写的顶层 build 未生效（已被覆盖），" +
 			"以后请只改 builder_ui.script.build / builder_ui.script.install"
 	}
 	if strings.TrimSpace(composed) == "" {

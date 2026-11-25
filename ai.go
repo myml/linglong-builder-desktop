@@ -53,6 +53,24 @@ const aiToolStartEvent = "ai:tool:start"
 // 前端渲染成输入框上方的一排按钮，点一下就等于把该选项作为用户消息发出去。
 const aiOptionsEvent = "ai:options"
 
+// aiConfigEvent 是 AI 成功写入 linglong.yaml 后推送的表单字段变动事件
+// （payload: session, changes）。changes 为 []aiConfigChange，前端据此切换到
+// 对应步骤并定位被改字段。
+const aiConfigEvent = "ai:config"
+
+// aiGateEvent 是 AI 写 linglong.yaml 被门禁拦截时推送的事件
+// （payload: session, gate, message），message 不超过 120 字。
+const aiGateEvent = "ai:gate"
+
+// aiConfigChange 是 ai:config 事件里的一项表单字段变动。
+type aiConfigChange struct {
+	Field    string `json:"field"`    // 规范 key，如 builder_ui.script.build
+	Label    string `json:"label"`    // 中文标签，如 构建脚本
+	Step     int    `json:"step"`     // 前端步骤号（0-based）
+	StateKey string `json:"stateKey"` // 前端表单 state 键，如 buildScript
+	Op       string `json:"op"`       // add / update / remove
+}
+
 // maxToolRounds 限制一次分析里模型连续调用工具的轮数，防止死循环。
 // 真实修复可能要走多轮（读文件 → 改配置 → 重新构建 → 再看日志），留足余量。
 const maxToolRounds = 12
@@ -527,22 +545,44 @@ func (a *App) toolListFiles(dir, p string) string {
 	return b.String()
 }
 
-func (a *App) toolWriteFile(dir, p, content string) string {
+// toolWriteFile 把内容写入项目目录内的文件（session 用于推送 ai:config / ai:gate）。
+//
+// 写 linglong.yaml 时先走 evaluateYAMLWrite 的语义 diff + 门禁（G1–G7）：
+// 拦截时返回 status: blocked 并发 ai:gate；成功时按 builder_ui 归一化后落盘，
+// 并把字段变动以 ai:config 推给前端（返回文本与事件复用同一份 diff）。
+// 其它普通文件保持原来的写入行为，不参与 linglong.yaml 门禁。
+func (a *App) toolWriteFile(session, dir, p, content string) string {
 	full, err := projectPath(dir, p)
 	if err != nil {
 		return "错误：" + err.Error()
 	}
 
-	// 写 linglong.yaml 时先校验格式、再按 builder_ui 重算顶层 build：
-	// 格式不合法直接报错、不落盘，让模型先修好 YAML；builder_ui 是脚本的唯一来源，
-	// 顶层 build 每次都由它合成，避免模型手工维护两份而漂移。
-	note := ""
 	if isProjectYAMLPath(p) {
-		normalized, n, err := normalizeProjectYAML(content)
-		if err != nil {
-			return fmt.Sprintf("错误：%s 未写入，校验失败：%v\n请修正后重新调用 write_file（每次都要写完整文件）。", p, err)
+		oldContent := ""
+		oldExists := false
+		if data, err := os.ReadFile(full); err == nil {
+			oldContent, oldExists = string(data), true
+		} else if !os.IsNotExist(err) {
+			return fmt.Sprintf("错误：无法读取现有的 %s：%v", p, err)
 		}
-		content, note = normalized, n
+
+		result := evaluateYAMLWrite(oldExists, oldContent, content)
+		switch result.Status {
+		case "blocked":
+			a.emitAIGate(session, result.Gate, result.Message)
+			return formatYAMLWriteResult(result)
+		case "noop":
+			return formatYAMLWriteResult(result)
+		}
+
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return fmt.Sprintf("错误：无法创建目录：%v", err)
+		}
+		if err := os.WriteFile(full, []byte(result.Content), 0o644); err != nil {
+			return fmt.Sprintf("错误：无法写入 %s：%v", p, err)
+		}
+		a.emitAIConfig(session, configChanges(result.Diffs))
+		return formatYAMLWriteResult(result)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -551,11 +591,92 @@ func (a *App) toolWriteFile(dir, p, content string) string {
 	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 		return fmt.Sprintf("错误：无法写入 %s：%v", p, err)
 	}
-	msg := fmt.Sprintf("已写入 %s（%d 字节）", p, len(content))
-	if note != "" {
-		msg += "；" + note
+	return fmt.Sprintf("已写入 %s（%d 字节）", p, len(content))
+}
+
+// formatYAMLWriteResult 把门禁结果转成契约规定的工具返回文本：
+//   - ok：status / changed（label（规范 key）：旧→新）/ note
+//   - blocked：status / gate / message / hint
+//   - noop：status / message
+func formatYAMLWriteResult(r yamlWriteResult) string {
+	switch r.Status {
+	case "blocked":
+		var b strings.Builder
+		b.WriteString("status: blocked\n")
+		b.WriteString("gate: " + r.Gate + "\n")
+		b.WriteString("message: " + singleLine(r.Message) + "\n")
+		b.WriteString("hint: " + singleLine(r.Hint))
+		return b.String()
+	case "noop":
+		return "status: noop\nmessage: " + singleLine(r.Message)
+	default:
+		var b strings.Builder
+		b.WriteString("status: ok\nchanged:")
+		for _, d := range r.Diffs {
+			b.WriteString("\n- " + d.Field.Label + "（" + d.Field.Key + "）：" + d.Before + " → " + d.After)
+		}
+		if len(r.Diffs) == 0 {
+			b.WriteString("\n- （仅重算派生字段 build，表单字段无变化）")
+		}
+		if r.Note != "" {
+			b.WriteString("\nnote: " + r.Note)
+		}
+		return b.String()
 	}
-	return msg
+}
+
+// configChanges 把 diff 结果转成 ai:config 的 payload 条目。
+func configChanges(diffs []configDiff) []aiConfigChange {
+	changes := make([]aiConfigChange, 0, len(diffs))
+	for _, d := range diffs {
+		changes = append(changes, aiConfigChange{
+			Field:    d.Field.Key,
+			Label:    d.Field.Label,
+			Step:     d.Field.Step,
+			StateKey: d.Field.StateKey,
+			Op:       d.Op,
+		})
+	}
+	return changes
+}
+
+// emitAIConfig 推送成功写盘后的字段变动；测试用 &App{}（a.app 为 nil）时不发事件。
+func (a *App) emitAIConfig(session string, changes []aiConfigChange) {
+	if a.app == nil {
+		return
+	}
+	a.app.Event.Emit(aiConfigEvent, session, changes)
+}
+
+// emitAIGate 推送门禁拦截事件；message 截断到 120 字以内。
+func (a *App) emitAIGate(session, gate, message string) {
+	if a.app == nil {
+		return
+	}
+	message = singleLine(message)
+	a.app.Event.Emit(aiGateEvent, session, gate, truncateRunes(message, 120))
+}
+
+// truncateRunes 按 rune 截断，超出时用省略号结尾（事件 payload 用）。
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max == 1 {
+		return "…"
+	}
+	return string(r[:max-1]) + "…"
+}
+
+// singleLine 把多行文本压成一行：工具返回的 message:/hint: 必须是单行，
+// 否则模型看到的 gate / message / hint 结构会被换行打断。
+func singleLine(s string) string {
+	s = strings.ReplaceAll(strings.TrimSpace(s), "\r\n", "\n")
+	return strings.ReplaceAll(s, "\n", " ")
 }
 
 // toolRun 启动一次「试运行」（ll-builder run）：等待 seconds 秒后，把这段时间的
@@ -777,7 +898,7 @@ func (a *App) executeToolForAI(session, dir, name, argsJSON string) string {
 		if strings.TrimSpace(args.Path) == "" {
 			return "错误：write_file 缺少 path 参数"
 		}
-		return a.toolWriteFile(dir, args.Path, args.Content)
+		return a.toolWriteFile(session, dir, args.Path, args.Content)
 	case "build":
 		a.StopRun() // ll-builder build 与运行中的容器共用缓存，先停掉在跑的应用
 		return a.toolBuild(dir, args.Debug)
@@ -818,10 +939,29 @@ func toolSummary(name, argsJSON, result string) string {
 	case "read_file":
 		return path
 	case "write_file":
+		if isProjectYAMLPath(path) {
+			// linglong.yaml 的门禁结果有固定格式：成功时摘要带上变动字段的 label，
+			// 让前端的工具行能直接看到「改了哪些表单字段」。
+			switch {
+			case strings.HasPrefix(result, "status: blocked"):
+				if gate := resultField(result, "gate"); gate != "" {
+					return path + "（门禁拦截：" + gate + "）"
+				}
+				return path + "（门禁拦截）"
+			case strings.HasPrefix(result, "status: noop"):
+				return path + "（无变化）"
+			case strings.HasPrefix(result, "status: ok"):
+				labels := changedLabels(result)
+				if len(labels) == 0 {
+					return path + "（仅重算派生字段）"
+				}
+				return path + "（" + strings.Join(labels, "、") + "）"
+			}
+		}
 		if failed {
 			return path + "（写入失败）"
 		}
-		// toolWriteFile 返回「已写入 linglong.yaml（288 字节）」：只留文件与大小。
+		// 普通文件：toolWriteFile 返回「已写入 xxx（N 字节）」，只留文件与大小。
 		return strings.TrimPrefix(result, "已写入 ")
 	case "list_files":
 		if failed {
@@ -845,6 +985,44 @@ func toolSummary(name, argsJSON, result string) string {
 		return toolMessage(result)
 	}
 	return name
+}
+
+// resultField 取出工具返回文本里「name: value」行的值（如 blocked 的 gate）。
+func resultField(result, name string) string {
+	prefix := name + ": "
+	for _, line := range strings.Split(result, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimPrefix(line, prefix)
+		}
+	}
+	return ""
+}
+
+// changedLabels 从 status: ok 的返回文本里提取变动字段的 label
+// （changed: 之后的「- label（规范 key）：…」行），用于 ai:tool 摘要。
+func changedLabels(result string) []string {
+	labels := make([]string, 0, 4)
+	inChanged := false
+	for _, line := range strings.Split(result, "\n") {
+		if line == "changed:" {
+			inChanged = true
+			continue
+		}
+		if !inChanged {
+			continue
+		}
+		if !strings.HasPrefix(line, "- ") {
+			break
+		}
+		item := strings.TrimPrefix(line, "- ")
+		if i := strings.Index(item, "（"); i > 0 {
+			item = item[:i]
+		}
+		if item != "" && !strings.HasPrefix(item, "（") {
+			labels = append(labels, item)
+		}
+	}
+	return labels
 }
 
 // toolMessage 取出 toolResult 里的 message 行（ai:tool 事件与前端状态判断用）。
@@ -936,7 +1114,9 @@ var aiChatSystemPrompt string
 //
 // kind / log 为最近一次构建或导出输出（可为空），作为对话上下文的一部分；
 // yamlContent 为当前表单生成的 linglong.yaml，profile 为构建脚本与环境。
-func (a *App) AIChat(session, dir, yamlContent, profile, kind, log string, history []AIChatMessage) (string, error) {
+// notice 非空时（前端发消息前已自动保存表单），会在系统上下文之后、history
+// 之前插入一条 role=system 的系统通知，让模型知道当前表单已落盘。
+func (a *App) AIChat(session, dir, yamlContent, profile, kind, log, notice string, history []AIChatMessage) (string, error) {
 	s, err := loadAISettings()
 	if err != nil {
 		return "", err
@@ -950,9 +1130,6 @@ func (a *App) AIChat(session, dir, yamlContent, profile, kind, log string, histo
 	dir, err = expandHome(dir)
 	if err != nil {
 		return "", err
-	}
-	if len(history) == 0 || history[len(history)-1].Role != "user" {
-		return "", fmt.Errorf("对话消息不完整：最后一条必须是用户消息")
 	}
 
 	var b strings.Builder
@@ -981,9 +1158,38 @@ func (a *App) AIChat(session, dir, yamlContent, profile, kind, log string, histo
 		b.WriteString("\n```\n")
 	}
 
-	messages := []openai.ChatCompletionMessage{
-		{Role: openai.ChatMessageRoleSystem, Content: b.String()},
+	messages, err := chatMessages(b.String(), notice, history)
+	if err != nil {
+		return "", err
 	}
+	return a.analyzeLoop(s, session, dir, messages)
+}
+
+// chatMessages 组装一次对话请求的消息列表：
+//  1. system：系统提示词 + 当前项目上下文；
+//  2. notice 非空时插入一条 role=system 的系统通知（前端自动保存表单后的
+//     「已自动保存」等提示），位置在系统上下文之后、history 之前；
+//  3. history 里的 user / assistant 消息按原序追加（跳过空内容与非法角色）。
+//
+// 抽成独立函数便于单测消息顺序；错误语义与 AIChat 一致。
+func chatMessages(systemContext, notice string, history []AIChatMessage) ([]openai.ChatCompletionMessage, error) {
+	if len(history) == 0 || history[len(history)-1].Role != "user" {
+		return nil, fmt.Errorf("对话消息不完整：最后一条必须是用户消息")
+	}
+
+	messages := make([]openai.ChatCompletionMessage, 0, len(history)+2)
+	messages = append(messages, openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleSystem,
+		Content: systemContext,
+	})
+	if n := strings.TrimSpace(notice); n != "" {
+		messages = append(messages, openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleSystem,
+			Content: n,
+		})
+	}
+
+	userCount := 0
 	for _, h := range history {
 		role := strings.TrimSpace(h.Role)
 		if role != openai.ChatMessageRoleUser && role != openai.ChatMessageRoleAssistant {
@@ -992,12 +1198,15 @@ func (a *App) AIChat(session, dir, yamlContent, profile, kind, log string, histo
 		if strings.TrimSpace(h.Content) == "" {
 			continue
 		}
+		if role == openai.ChatMessageRoleUser {
+			userCount++
+		}
 		messages = append(messages, openai.ChatCompletionMessage{Role: role, Content: h.Content})
 	}
-	if len(messages) <= 1 {
-		return "", fmt.Errorf("没有可发送的对话内容")
+	if userCount == 0 {
+		return nil, fmt.Errorf("没有可发送的对话内容")
 	}
-	return a.analyzeLoop(s, session, dir, messages)
+	return messages, nil
 }
 
 // ListAIModels 请求 {base}/v1/models 获取服务端可用模型列表，供前端模型

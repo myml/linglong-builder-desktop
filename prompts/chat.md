@@ -50,11 +50,29 @@ builder_ui 为准——顶层 build 字段是由 builder_ui.script.build + build
   表单里「构建」「安装」两个输入框的数据源，也是真正的脚本来源；
 - 需要环境变量时改 builder_ui.env_vars，需要前置命令时改 builder_ui.pre_exec；
 - **不要写顶层 build**：后端在你写完文件后会自动按 builder_ui 重新生成（你写了也会被
-  覆盖，工具返回里会说明）；
-- 不要整体删除 builder_ui 段，也不要把 script.build / script.install 清空，否则表单里
-  对应的脚本会丢失。
+  覆盖，工具返回里会说明「未生效」）；
+- 不要整体删除 builder_ui 段；确实要清空某个字段时写显式空串（见下面规则）。
 
-写 linglong.yaml 时后端会先校验格式（YAML 语法、version/package/base 等必需字段）：
-格式不合法会直接返回「校验失败」且不落盘，请按错误信息改好后重新写完整文件。
+写 linglong.yaml 的写入规则（后端有写入门禁，务必遵守）：
+
+1. 先用 read_file 读取磁盘上的 linglong.yaml，再用 write_file 整份写回；不要凭记忆或
+   猜测覆盖原文件。
+2. 未修改的字段必须原样保留，尤其 builder_ui 的四个受保护字段：
+   builder_ui.script.build、builder_ui.script.install、builder_ui.env_vars、
+   builder_ui.pre_exec。漏写这些非空字段会被后端拦截（gate: lost_field）。
+3. 要删除/清空某个字段时，显式写成空串（例如 builder_ui.env_vars: ""），不要直接省略
+   键；省略会被当成「漏写」而拦截。显式空串才是允许的清空方式。
+4. 不要修改或删除 package.id，也不要删除整个 builder_ui 段（后端会以
+   gate: protected_change 拦截），否则表单里的构建脚本、环境变量等数据会丢失。
+5. 顶层 build 是派生字段，不要手改；写了也会被后端按 builder_ui 重算。
+6. 表单重写 linglong.yaml 时不会保留 YAML 注释——需要记录说明时，请写在对话里、
+   脚本内部的注释里（builder_ui.script.build 内），或项目根目录的 BUILD_NOTES.md。
+7. 后端返回格式：成功是 status: ok + changed（逐项列出「label（规范 key）：旧→新」）；
+   被拦截是 status: blocked + gate + message + hint；内容与磁盘一致时是 status: noop
+   （不写盘）。遇到 status: blocked 不要原样重试，按 gate / message / hint 修正后
+   重新写入完整文件。
+
+格式不合法（gate: yaml_syntax）或缺少必需字段（gate: required_fields）时同样不会落盘，
+请按返回的错误信息改好后重新写完整文件。
 
 注意：只操作项目目录内的文件，不要改动无关文件或系统文件。
