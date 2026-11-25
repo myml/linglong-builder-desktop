@@ -132,3 +132,20 @@ body {
     @apply font-sans;
   }
 }
+/* AI 修改提示里点击字段链接后，临时高亮对应的表单控件（见 App.tsx 的 jumpToField）。 */
+.ai-field-highlight {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 8px;
+  animation: ai-field-pulse 0.7s ease-in-out 2;
+}
+
+@keyframes ai-field-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 25%, transparent);
+  }
+}

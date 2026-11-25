@@ -62,6 +62,7 @@ export function StepExport({
                 <Label>环境变量</Label>
                 <Textarea
                   className="min-h-28 flex-1 font-mono text-xs"
+                  data-field="envVars"
                   value={value.envVars}
                   placeholder={'# 启动的环境变量，每行一条\nKEY=VALUE'}
                   onChange={(e) => onChange({ envVars: e.target.value })}
@@ -74,6 +75,7 @@ export function StepExport({
             <Label>前置命令</Label>
             <Textarea
               className="min-h-28 flex-1 font-mono text-xs"
+              data-field="preExec"
               value={value.preExec}
               placeholder={'# 启动前的预执行命令\nmkdir -p $HOME/.config/xxx'}
               onChange={(e) => onChange({ preExec: e.target.value })}
@@ -87,6 +89,7 @@ export function StepExport({
           <div className="grid gap-1 sm:col-span-2">
             <Label>exec 启动命令</Label>
             <Input
+              data-field="exec"
               value={value.exec}
               placeholder="demo --flag"
               onChange={(e) => onChange({ exec: e.target.value })}

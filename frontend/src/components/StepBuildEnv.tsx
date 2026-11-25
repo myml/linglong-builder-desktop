@@ -221,6 +221,7 @@ export function StepBuildEnv({
             <Label htmlFor="base">Base 基础环境 *</Label>
             <Input
               id="base"
+              data-field="base"
               value={value.base}
               placeholder="org.deepin.base"
               onChange={(e) => onChange({ base: e.target.value })}
@@ -234,6 +235,7 @@ export function StepBuildEnv({
             <Label htmlFor="runtime">runtime 运行时（可选）</Label>
             <Input
               id="runtime"
+              data-field="runtime"
               value={value.runtime}
               placeholder="org.deepin.Runtime"
               onChange={(e) => onChange({ runtime: e.target.value })}
@@ -246,7 +248,7 @@ export function StepBuildEnv({
       </Card>
 
       {advanced && (
-        <Card>
+        <Card data-field="sources">
           <CardHeader>
             <CardTitle>资源</CardTitle>
             <CardDescription>

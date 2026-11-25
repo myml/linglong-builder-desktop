@@ -87,6 +87,30 @@ function hasAdvancedValues(s: BuilderState): boolean {
   )
 }
 
+/** 顶部「AI 修改了：…」提示里的一个字段链接：点击跳到对应向导步骤并高亮表单控件。 */
+interface NoticeLink {
+  label: string
+  step: number
+  stateKey: string
+}
+
+/** 顶部提示：text 为文案；links 存在时在文案后渲染可点击的字段名。 */
+interface NoticeState {
+  text: string
+  key: number
+  links?: NoticeLink[]
+}
+
+/** 只在高级视图显示的表单字段：点击提示里的链接时先切到高级视图再定位。 */
+const ADVANCED_ONLY_FIELDS = new Set([
+  'kind',
+  'sources',
+  'aptBuildDepends',
+  'aptDepends',
+  'envVars',
+  'preExec',
+])
+
 export default function App() {
   // 模板由后端从 templates/ 目录读取；浏览器模式为空列表。
   const [templates, setTemplates] = useState<TemplateDef[]>([])
@@ -134,9 +158,9 @@ export default function App() {
   // 避免 AI 按旧磁盘内容覆盖用户编辑，或用户点构建把 AI 的修改覆盖回去。
   // 更新时机：读到项目、build/export/run 成功、重新读盘、自动保存成功。
   const savedYamlRef = useRef('')
-  // 最近一次 ai:config 的「AI 修改了：…」提示文案：本轮结束时 onProjectChanged 还会
-  // 再读一次盘，沿用它避免把更具体的提示覆盖成通用文案。
-  const aiConfigNoticeRef = useRef('')
+  // 最近一次 ai:config 的提示（文案 + 可点击字段链接）：本轮结束时 onProjectChanged
+  // 还会再读一次盘，沿用它避免把更具体的提示覆盖成通用文案。
+  const aiConfigNoticeRef = useRef<{ text: string; links?: NoticeLink[] } | null>(null)
 
   // AI 调用 build / export / run 工具时，界面自动跳到对应步骤并同步日志与按钮状态：
   // - ai:tool:start：build 切「构建」、export/run 切「导出」，按钮进入运行中状态，
@@ -249,7 +273,7 @@ export default function App() {
   // 服务端模式的目录浏览弹窗：project=打开已有项目，root=选择新建项目保存位置。
   const [picker, setPicker] = useState<'project' | 'root' | null>(null)
   // 全局提示（如打开非有效项目目录失败），显示在页面顶部；以时间戳为 key 触发重复提示。
-  const [notice, setNotice] = useState<{ text: string; key: number } | null>(null)
+  const [notice, setNotice] = useState<NoticeState | null>(null)
 
   // 用后端返回的真实家目录拼出绝对路径，替代字面 "~/"。
   useEffect(() => {
@@ -516,9 +540,10 @@ export default function App() {
 
   /**
    * AI 改过项目文件后：重新读取 linglong.yaml 刷新表单（保持当前步骤与日志）。
-   * noticeText 用于替换默认的顶部提示（如 ai:config 带来的「AI 修改了：…」）。
+   * notice 用于替换默认的顶部提示（如 ai:config 带来的「AI 修改了：…」+ 字段链接）。
    */
-  const reloadProjectFromDisk = useCallback(async (noticeText?: string) => {
+  const reloadProjectFromDisk = useCallback(
+    async (notice?: { text: string; links?: NoticeLink[] }) => {
     const dir = projectDir.trim()
     if (!dir) return
     try {
@@ -529,7 +554,7 @@ export default function App() {
       setState(next)
       if (hasAdvancedValues(next)) setAdvanced(true)
       setNotice({
-        text: noticeText ?? 'AI 已修改项目文件，表单已同步刷新',
+        ...(notice ?? { text: 'AI 已修改项目文件，表单已同步刷新' }),
         key: Date.now(),
       })
     } catch (e) {
@@ -538,7 +563,30 @@ export default function App() {
         key: Date.now(),
       })
     }
-  }, [projectDir])
+    },
+    [projectDir],
+  )
+
+  /**
+   * 点击顶部「AI 修改了：…」提示里的字段链接：切到该字段所在步骤（必要时展开高级视图），
+   * 滚动到对应控件并短暂高亮+聚焦。控件由各步骤组件用 data-field=<stateKey> 标注。
+   */
+  const jumpToField = useCallback((link: NoticeLink) => {
+    if (ADVANCED_ONLY_FIELDS.has(link.stateKey)) setAdvanced(true)
+    setView('wizard')
+    setStep(link.step)
+    // 等步骤切换 / 高级视图展开渲染完成后再定位控件。
+    window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-field="${link.stateKey}"]`)
+      if (!el) return
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        el.focus({ preventScroll: true })
+      }
+      el.classList.add('ai-field-highlight')
+      window.setTimeout(() => el.classList.remove('ai-field-highlight'), 2000)
+    }, 180)
+  }, [])
 
   /**
    * 发消息给 AI 之前调用：表单与磁盘（savedYamlRef）不一致时先把表单内容写盘，
@@ -566,19 +614,27 @@ export default function App() {
     const off = subscribeAIConfig((_session, changes) => {
       if (!projectDirRef.current.trim()) return
       setView('wizard')
-      let noticeText: string | undefined
+      let notice: { text: string; links?: NoticeLink[] } | undefined
       if (changes.length > 0) {
         // changes 的 step 从 0 开始（0 基础信息、1 构建环境、2 构建、3 导出）。
         setStep(Math.min(...changes.map((c) => c.step)))
-        const labels = Array.from(
-          new Set(changes.map((c) => c.label.trim()).filter(Boolean)),
-        )
-        if (labels.length > 0) {
-          noticeText = `AI 修改了：${labels.join('、')}`
-          aiConfigNoticeRef.current = noticeText
+        const seen = new Set<string>()
+        const links: NoticeLink[] = []
+        for (const c of changes) {
+          const label = c.label.trim()
+          if (!label || !c.stateKey) continue
+          const dedupe = `${label}|${c.step}|${c.stateKey}`
+          if (seen.has(dedupe)) continue
+          seen.add(dedupe)
+          links.push({ label, step: c.step, stateKey: c.stateKey })
+        }
+        if (links.length > 0) {
+          // 文案只保留前缀，字段名渲染成可点击链接（点击跳步骤并高亮控件）。
+          notice = { text: 'AI 修改了：', links }
+          aiConfigNoticeRef.current = notice
         }
       }
-      void reloadProjectFromDisk(noticeText)
+      void reloadProjectFromDisk(notice)
     })
     return off
   }, [reloadProjectFromDisk])
@@ -749,9 +805,24 @@ export default function App() {
         <div
           key={notice.key}
           role="alert"
-          className="flex items-start justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          className="sticky top-0 z-30 flex items-start justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive backdrop-blur-md"
         >
-          <span>{notice.text}</span>
+          <span>
+            {notice.text}
+            {notice.links?.map((link, i) => (
+              <span key={`${link.stateKey}-${i}`}>
+                {i > 0 && '、'}
+                <button
+                  type="button"
+                  className="cursor-pointer font-medium underline underline-offset-2 hover:opacity-70"
+                  title={`跳转到「${link.label}」`}
+                  onClick={() => jumpToField(link)}
+                >
+                  {link.label}
+                </button>
+              </span>
+            ))}
+          </span>
           <button
             type="button"
             aria-label="关闭提示"
@@ -868,8 +939,8 @@ export default function App() {
               onProjectChanged={() => {
                 // 本轮 AI 改过字段时沿用 ai:config 的具体提示，否则用通用文案。
                 const specific = aiConfigNoticeRef.current
-                aiConfigNoticeRef.current = ''
-                void reloadProjectFromDisk(specific || undefined)
+                aiConfigNoticeRef.current = null
+                void reloadProjectFromDisk(specific ?? undefined)
               }}
               onTurnEnd={resetAIRun}
               onClose={() => setAiSidebarOpen(false)}

@@ -25,6 +25,7 @@ export function StepBasic({
         <Label htmlFor="pkg-name">名称 *</Label>
         <Input
           id="pkg-name"
+          data-field="name"
           value={value.name}
           placeholder="应用名称，如 demo"
           onChange={(e) => onChange({ name: e.target.value })}
@@ -35,6 +36,7 @@ export function StepBasic({
         <Label htmlFor="pkg-id">唯一 ID *</Label>
         <Input
           id="pkg-id"
+          data-field="id"
           value={value.id}
           placeholder="org.example.demo"
           onChange={(e) => onChange({ id: e.target.value })}
@@ -45,6 +47,7 @@ export function StepBasic({
         <Label htmlFor="pkg-version">版本 *</Label>
         <Input
           id="pkg-version"
+          data-field="version"
           value={value.version}
           placeholder="0.1.0"
           onChange={(e) => onChange({ version: e.target.value })}
@@ -55,6 +58,7 @@ export function StepBasic({
         <Label htmlFor="pkg-desc">描述</Label>
         <Textarea
           id="pkg-desc"
+          data-field="description"
           value={value.description}
           className="min-h-20"
           placeholder="对应用的一句话描述"
@@ -69,7 +73,7 @@ export function StepBasic({
             value={value.kind}
             onValueChange={(v) => onChange({ kind: v as BuilderState['kind'] })}
           >
-            <SelectTrigger id="pkg-kind" className="w-full">
+            <SelectTrigger id="pkg-kind" data-field="kind" className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

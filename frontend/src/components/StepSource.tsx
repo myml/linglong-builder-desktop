@@ -48,6 +48,7 @@ export function StepSource({
               <Label>build_depends</Label>
               <Textarea
                 className="min-h-24 flex-1 font-mono text-xs"
+                data-field="aptBuildDepends"
                 value={value.aptBuildDepends}
                 placeholder={'qt6-base-dev\ncmake ninja-build'}
                 onChange={(e) => onChange({ aptBuildDepends: e.target.value })}
@@ -57,6 +58,7 @@ export function StepSource({
             <Label>depends</Label>
             <Textarea
               className="min-h-24 flex-1 font-mono text-xs"
+              data-field="aptDepends"
               value={value.aptDepends}
               placeholder={'qt6-base\nlibssl3'}
               onChange={(e) => onChange({ aptDepends: e.target.value })}
@@ -76,6 +78,7 @@ export function StepSource({
             <Label>build</Label>
             <Textarea
               className="min-h-40 flex-1 font-mono text-xs"
+              data-field="buildScript"
               value={value.buildScript}
               placeholder={'cmake -B build -DCMAKE_INSTALL_PREFIX=$PREFIX\ncmake --build build\ncmake --install build'}
               onChange={(e) => onChange({ buildScript: e.target.value })}
@@ -85,6 +88,7 @@ export function StepSource({
             <Label>install</Label>
             <Textarea
               className="min-h-40 flex-1 font-mono text-xs"
+              data-field="installScript"
               value={value.installScript}
               placeholder={'可选：安装阶段脚本（会拼接到 build 末尾）'}
               onChange={(e) => onChange({ installScript: e.target.value })}
