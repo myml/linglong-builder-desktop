@@ -36,7 +36,7 @@ React + shadcn-ui 界面，并把「构建」「导出」按钮接入本机的
 | `SaveAISettings(baseURL, apiKey, model) (map)` | 保存 AI 配置；`apiKey` 留空表示保持已有密钥不变 |
 | `ListAIModels(baseURL, apiKey) ([]string)` | 请求 `{base}/v1/models` 拉取可用模型列表（供前端下拉框）；baseURL / apiKey 取表单当前值；列表接口常要求认证，401/403 时提示先填写 API Key |
 | `TestAIConnection() (map)` | 用当前配置发最小请求验证连接，返回 `{ok, message}` |
-| `AIChat(session, dir, yaml, profile, kind, log, history) (string)` | 右侧边栏的多轮对话：`history` 为 `[{role, content}]`（user/assistant），携带项目上下文；AI 可调用 8 个工具（read_file / list_files / write_file / build / export / run / stop / suggest）自主排查修复，文本增量经 `ai:chunk`、思考内容经 `ai:reason`、工具进度经 `ai:tool`（开始经 `ai:tool:start`）、快捷选项经 `ai:options` 事件推送，返回本轮回复文本 |
+| `AIChat(session, dir, yaml, profile, kind, log, notice, history) (string)` | 右侧边栏的多轮对话：`history` 为 `[{role, content}]`（user/assistant），携带项目上下文；`notice` 非空时作为 `role: system` 消息插在用户消息之前（前端自动保存表单后的系统通知）；AI 可调用 8 个工具（read_file / list_files / write_file / build / export / run / stop / suggest）自主排查修复，文本增量经 `ai:chunk`、思考内容经 `ai:reason`、工具进度经 `ai:tool`（开始经 `ai:tool:start`）、快捷选项经 `ai:options`、配置字段变动经 `ai:config`、写入门禁拦截经 `ai:gate` 事件推送，返回本轮回复文本 |
 | `StopRun() (error)` | 结束当前「测试运行」进程（`ll-builder run` 及其 ll-box 容器进程）；AI 试运行与手动运行共用同一套运行态 |
 
 前端通过 `frontend/src/lib/backend.ts` 封装调用：
@@ -48,6 +48,9 @@ React + shadcn-ui 界面，并把「构建」「导出」按钮接入本机的
 - AI 分析增量用 `Events.On('ai:chunk', ...)`，后端 `app.Event.Emit("ai:chunk", session, text)`；
   AI 工具执行进度用 `Events.On('ai:tool', ...)`，后端 `app.Event.Emit("ai:tool", session, toolName, summary)`，
   `session` 由前端生成，用于把流式片段路由到对应的一次分析
+- AI 改动 `linglong.yaml` 后用 `Events.On('ai:config', ...)` 推送字段级变动
+  `(session, [{field, label, step, stateKey, op}])`，前端据此切到对应步骤并刷新表单；
+  写入被门禁拦截时用 `Events.On('ai:gate', ...)` 推送 `(session, gate, message)`
 - 非桌面环境（纯浏览器）自动回退为浏览器模式
 
 ## AI 助手
@@ -94,15 +97,49 @@ message: 导出成功，产物：cn.org.linyaps.demo_1.0.0.0_x86_64_main.uab
 
 ### linglong.yaml 的写入保护
 
-AI 用 `write_file` 写 `linglong.yaml` 时后端会做两件事：
+AI 用 `write_file` 写 `linglong.yaml` 时，后端在落盘前依次做三步，任何一步不通过都
+**不落盘**，返回 `status: blocked` + 门禁名（`gate`），并通过 `ai:gate` 通知前端：
 
-1. **校验**：YAML 语法 + 必需字段（`version`、`package.id/name/version`、`base`）与字段类型
-   （`build` 为字符串、`command` 为字符串数组、`builder_ui.script.*` 为字符串）。不合法就
-   直接返回「校验失败」、**不落盘**，模型按报错改好后再写完整文件。
-2. **归一化**：顶层 `build` 按 `builder_ui.script.build` + `script.install`（+ `env_vars` /
+1. **校验**（`yaml_syntax` / `required_fields`）：YAML 语法、单文档、必需字段
+   （`version`、`package.id/name/version`、`base`）与字段类型（`build` 为字符串、
+   `command` 为字符串数组或标量、`builder_ui.script.*` 为字符串）。
+2. **语义 diff 门禁**：按字段目录对比新旧文件（忽略键顺序、引号风格、CRLF、块标量
+   末尾换行、`command` 标量/数组写法，严格区分「键缺失」与「键存在但为空」）：
+
+   | 门禁 | 触发条件 | 处理 |
+   | --- | --- | --- |
+   | `unknown_key` | `builder_ui` 下出现白名单外的键（允许 `script` / `env_vars` / `pre_exec` / `name` / `description` / `order`），或顶层出现 `builder-ui`、`builderUI` 这类自造键 | 拦截，并提示最接近的合法键（如 `envVars` → `env_vars`） |
+   | `lost_field` | 旧文件里非空的 `builder_ui.script.build/install`、`env_vars`、`pre_exec` 在新内容里**键缺失** | 拦截；确实要清空时请显式写空串（`env_vars: ""`） |
+   | `protected_change` | 删除整个 `builder_ui` 段，或修改/删除 `package.id` | 拦截 |
+   | `no_change` | 字段没有变化、只有注释或格式变化 | 拦截，并说明注释不会被保留 |
+
+   旧项目（没有 `builder_ui`、只有顶层 `build`）改为由 `builder_ui` 维护时，后端会把旧
+   顶层 `build` 自动迁移进 `builder_ui.script.build`，不会丢脚本；显式写 `script.build: ""`
+   则按主动清空处理。
+3. **归一化**：顶层 `build` 按 `builder_ui.script.build` + `script.install`（+ `env_vars` /
    `pre_exec` 对应的 profile 段）重新合成，其余字段与注释原样保留（yaml Node 局部替换）。
    所以模型只需改 `builder_ui`，不必维护顶层 `build`；如果它直接改了顶层 `build`，工具
-   返回会明确告知「已被覆盖」。没有 `builder_ui` 的旧项目不做改动。
+   返回会明确告知「**未生效（已被覆盖）**」。
+
+返回给模型的格式：成功是 `status: ok` + `changed`（逐项「标签（规范 key）：旧→新」）+
+`note`；被拦截是 `status: blocked` + `gate` + `message` + `hint`；新内容与磁盘完全一致时
+是 `status: noop`（不写盘）。提示词（`prompts/chat.md`）会要求模型先 `read_file` 再整份
+写、原样保留未修改字段、用显式空串表达清空，并说明 YAML 注释不会被表单保留（表单保存
+时会整份重写文件），要留说明请写在对话、脚本内部注释或项目根目录的 `BUILD_NOTES.md`。
+
+### 对话前自动保存表单
+
+项目的表单没有独立「保存」按钮，只在构建 / 导出 / 试运行时才写盘。为避免 AI 按旧磁盘
+内容覆盖用户未保存的编辑（或用户之后的保存覆盖 AI 的修改），前端在发送消息前比较
+「表单生成的 yaml」与「磁盘快照」，不一致就先写盘，并把一条系统通知（`AIChat` 的
+`notice` 参数）作为 `role: system` 消息插在用户消息之前，让模型知道磁盘已与表单同步。
+
+AI 写盘成功后，后端推 `ai:config`（字段级变动 + 所在向导步骤）：前端自动切到对应步骤
+（0 基础信息 / 1 构建环境 / 2 构建 / 3 导出）、顶部提示「AI 修改了：…」、并重新读取
+`linglong.yaml` 刷新表单。提示里的字段名是**可点击链接**：点击会跳到该字段所在步骤
+（高级视图专属字段会自动展开高级视图），滚动到对应控件并短暂高亮/聚焦；提示条吸顶，
+连续点击多个字段时不会滚出视口。被门禁拦截时推 `ai:gate`，对话里显示「⛔ 写入拦截：…」提示
+（同一轮同一原因只显示一次），用户能看到 AI 被拦的原因，而不是只见它反复重试。
 
 因为 run 的 `exit_code: 0` 有两种相反含义（还在跑 / 正常退出），`run` / `stop` 的返回
 额外带一行 `status`：`running`（没有退出、仍在运行）、`exited`（自己退出，配合
@@ -141,18 +178,21 @@ exit_code 判断正常/异常）、`stopped`（被 stop 停掉）、`not_running
   自动回退为普通 JSON 请求。
 - **上下文**：日志截取末尾 20000 字符（错误通常在尾部），附当前表单生成的
   `linglong.yaml`（6000 字符内）帮助模型理解配置。
-- **工具调用（function calling）**：模型可自主调用 5 个工具迭代修复，
+- **工具调用（function calling）**：模型可自主调用 8 个工具迭代修复，
   最多连续调用 12 轮（防止死循环）：
 
   | 工具 | 作用 |
   | --- | --- |
   | `read_file(path)` | 读取项目目录内文件（linglong.yaml、build.sh、源码等） |
   | `list_files(path)` | 列出项目目录下某子目录的一级条目 |
-  | `write_file(path, content)` | 写/覆盖项目目录内文件（用于修复配置） |
+  | `write_file(path, content)` | 写/覆盖项目目录内文件（用于修复配置）；写 `linglong.yaml` 时走后端语义 diff 门禁（见上一节） |
   | `build(debug)` | 执行 `ll-builder build -f linglong.yaml`，日志实时经 `cmd:log`（build）推送并回传模型 |
   | `export(debug)` | 执行 `ll-builder export -f linglong.yaml`，同上（export） |
+  | `run(seconds, debug)` | 试运行 `ll-builder run`，等 `seconds` 秒（默认 10，范围 5–30）返回这段日志；进程保持运行，需结束时调 `stop` |
+  | `stop()` | 结束当前正在试运行的应用（含 ll-box 容器进程） |
+  | `suggest(options)` | 给用户 1–4 个快捷选项按钮（点一下等于发送该句） |
 
-  提示词放在 `prompts/`（`analyze.md` / `chat.md`，`go:embed` 嵌入二进制，改提示词无需改代码）。
+  提示词放在 `prompts/`（`chat.md`，`go:embed` 嵌入二进制，改提示词无需改代码）。
   系统提示会要求 AI **保留并优先修改 `builder_ui` 扩展段**（`script.build/install`、
   `env_vars`、`pre_exec` 是表单往返用的字段），只修改内容、不整体删除。
   工具循环遵循 OpenAI 协议：assistant 消息（原样带回 `tool_calls`）先于各条
@@ -162,9 +202,9 @@ exit_code 判断正常/异常）、`stopped`（被 stop 停掉）、`not_running
   命令同步成项目目录里的 profile。最终答案只包含结论轮文本，各工具轮的过程
   旁白不混入。
 - **服务器模式**：AI 功能不依赖图形界面（无对话框调用），`-tags server`
-  无头模式下同样可用——配置读写、模型调用、5 个工具（含 `ll-builder` 执行）
-  与 `ai:chunk` / `ai:reason` / `ai:tool` 事件推送（走 websocket）均与桌面
-  模式一致。
+  无头模式下同样可用——配置读写、模型调用、8 个工具（含 `ll-builder` 执行）
+  与 `ai:chunk` / `ai:reason` / `ai:tool` / `ai:config` / `ai:gate` 事件推送（走 websocket）
+  均与桌面模式一致。
 - 浏览器模式（无 Wails 后端）下 AI 页可用但无法调用后端，会给出提示。
 
 ## 开发
