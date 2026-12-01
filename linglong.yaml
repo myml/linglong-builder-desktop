@@ -13,7 +13,7 @@ version: "1"
 package:
   id: cn.org.linyaps.builder.desktop
   name: linglong-builder-desktop
-  version: 0.1.0.0
+  version: 0.1.1.0
   kind: app
   description: |
     玲珑工程构建器：图形化生成 linglong.yaml、调用 ll-builder 构建/导出/试运行
@@ -23,6 +23,19 @@ command:
   - start-linglong-builder-desktop
 
 base: org.deepin.base/25.2.1
+
+# Go / Node 的 tarball 交给 ll-builder 的 sources 下载：ll-builder 会缓存到
+# LINGLONG_FETCH_CACHE（本机 /mnt/data/linglong/cache），重复构建不再下载；
+# digest 是官方 sha256，构建脚本直接用 /project/linglong/sources 下的文件。
+sources:
+  - kind: file
+    url: https://mirrors.aliyun.com/golang/go1.25.0.linux-amd64.tar.gz
+    digest: 2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613
+    name: go.tar.gz
+  - kind: file
+    url: https://npmmirror.com/mirrors/node/v24.10.0/node-v24.10.0-linux-x64.tar.xz
+    digest: 2642f4428869aca32443660fd71b3918e2be1277a899bdcaeb64c93b54b5af17
+    name: node.tar.xz
 
 # 运行时缺失的 GTK4 / WebKitGTK 6.0 由 buildext 自动装进 $PREFIX（含依赖闭包），
 # 不依赖 base 里是否有 gtk4/webkit（25.2 的 base 只有 gtk3）。
@@ -36,36 +49,19 @@ build: |
   set -e
   export DEBIAN_FRONTEND=noninteractive
 
-  # 构建期依赖（base 25.2 自带 apt/gcc，但缺 gtk4/webkit 开发包与 curl/xz）
+  # 构建期依赖（base 25.2 自带 apt/gcc，但缺 gtk4/webkit 开发包与 xz）
   apt-get update
   apt-get install -y --no-install-recommends \
-      ca-certificates curl xz-utils build-essential pkg-config git \
+      ca-certificates xz-utils build-essential pkg-config git \
       libgtk-4-dev libwebkitgtk-6.0-dev
 
   # go.mod 要求 Go 1.25；base 的 golang 版本不够。
-  # go.dev / nodejs.org 在国内偶发卡住，优先用镜像；失败再回源站。
-  fetch() {
-      out=$1; shift
-      for url in "$@"; do
-          if curl -fL --retry 2 --retry-delay 2 --connect-timeout 10 --max-time 900 "$url" -o "$out"; then
-              return 0
-          fi
-          echo "download failed, try next mirror: $url" >&2
-      done
-      return 1
-  }
-
-  fetch /tmp/go.tar.gz \
-      https://mirrors.aliyun.com/golang/go1.25.0.linux-amd64.tar.gz \
-      https://go.dev/dl/go1.25.0.linux-amd64.tar.gz
-  tar -C /usr/local -xzf /tmp/go.tar.gz
+  # sources 已由 ll-builder 下载并缓存，这里直接用 /project/linglong/sources。
+  tar -C /usr/local -xzf /project/linglong/sources/go.tar.gz
   export PATH=/usr/local/go/bin:$PATH
 
   # Vite 8 要求 Node >= 20.19 / 22.12
-  fetch /tmp/node.tar.xz \
-      https://npmmirror.com/mirrors/node/v24.10.0/node-v24.10.0-linux-x64.tar.xz \
-      https://nodejs.org/dist/v24.10.0/node-v24.10.0-linux-x64.tar.xz
-  tar -C /opt -xJf /tmp/node.tar.xz
+  tar -C /opt -xJf /project/linglong/sources/node.tar.xz
   export PATH=/opt/node-v24.10.0-linux-x64/bin:$PATH
 
   # 容器里 proxy.golang.org 不可达；npm 官方源可用

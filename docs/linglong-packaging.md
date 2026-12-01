@@ -100,14 +100,18 @@ buildext:
 
 构建脚本要点（完整见 yaml）：
 
-1. `apt-get install` 构建期依赖（gtk4/webkit6 开发包、curl、xz）；
-2. 下载 Go 1.25 与 Node 24（base 不带，`go.mod` 要求 1.25）；
+1. `apt-get install` 构建期依赖（gtk4/webkit6 开发包、xz）；
+2. 通过 `sources`（`kind: file` + 官方 `digest`）取 Go 1.25 与 Node 24：
+   `ll-builder` 会把文件缓存到 `LINGLONG_FETCH_CACHE`（本机是
+   `/mnt/data/linglong/cache`），并物化到项目的 `linglong/sources/`；
+   构建脚本直接 `tar` 这两个文件，不再每次 `curl`；
 3. `GOPROXY=https://goproxy.cn,direct`（容器里 `proxy.golang.org` 不可达）；
 4. 先 `npm ci && npm run build`（`//go:embed all:frontend/dist` 需要）；
 5. `CGO_ENABLED=1 go build -tags production`（不需要 wails3 CLI，绑定已提交）；
 6. 生成启动脚本（替换 `@APP_FILES@`、`@WK_TMP@`），装桌面文件/图标/宿主脚本。
 
-> 首次 `ll-builder build` 会下载 Go/Node/npm 依赖，几分钟；之后有缓存。
+> 首次 `ll-builder build` 会下载 Go/Node/npm 依赖，几分钟；之后 source
+> 命中 `LINGLONG_FETCH_CACHE`，删掉项目 `linglong/` 也不会重新下载。
 
 构建期踩过的坑（已写进 yaml）：
 
@@ -116,8 +120,9 @@ buildext:
 - 桌面文件名必须以 `package.id` 开头（`config-check.sh` 会校验），所以是
   `cn.org.linyaps.builder.desktop.desktop`。
 - 容器里 `proxy.golang.org` 不可达，用 `goproxy.cn`；npm 官方源可用。
-- `go.dev` / `nodejs.org` 偶发卡死（本次构建遇到 curl 停在 916KB），yaml 里改为
-  阿里云 Go 镜像 + npmmirror Node 镜像，并保留源站作为 fallback。
+- `go.dev` / `nodejs.org` 偶发卡死（本次构建遇到下载停在 916KB），yaml 的
+  `sources` 固定用阿里云 Go 镜像 + npmmirror Node 镜像，并用官方 sha256
+  作为 `digest` 校验；不再在构建脚本里写多 URL fallback。
 
 ## 5. WebKitGTK 适配（参考 cn.linyaps.tauri.demo）
 
