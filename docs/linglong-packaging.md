@@ -176,6 +176,29 @@ systemd-run --user --wait --pipe --collect \
 - `--collect`：unit 结束后清理；
 - `--unit`：固定名字，便于「结束试运行」时 `systemctl --user stop`。
 
+### 6.1.1 环境变量（重要）
+
+`systemd-run` 起的 transient unit **不继承调用方的环境**，只继承 systemd
+user manager 启动时的环境。容器里的 `DISPLAY=:0`、`XAUTHORITY=
+/run/linglong/Xauthority` 不会自动带过去；实测宿主 manager 没有 `DISPLAY`
+时，`ll-builder run` 里的 Qt 应用直接报
+`qt.qpa.xcb: could not connect to display`，退出码 139（35584/256）。
+
+所以 `builderCommand` 对下面这些变量显式加 `--setenv=KEY=VALUE`：
+
+- GUI：`DISPLAY`、`WAYLAND_DISPLAY`、`XDG_SESSION_TYPE`、
+  `XDG_CURRENT_DESKTOP`、`QT_QPA_PLATFORM`、`GDK_BACKEND`、`PULSE_SERVER`
+- 语言：`LANG`、`LC_ALL`、`LC_CTYPE`、`LC_MESSAGES`
+- 代理：`http_proxy` / `https_proxy` / `no_proxy`（含大写）
+
+不转发 `XAUTHORITY`：容器里的值是 `/run/linglong/Xauthority`，宿主上不存在；
+`host-run.sh` 会改用宿主 `$HOME/.Xauthority`（`ll-builder` 启动容器时自己
+还会再注入容器内的 XAUTHORITY）。`XDG_RUNTIME_DIR` / `DBUS_SESSION_BUS_ADDRESS`
+通常由 user manager 提供，缺失时 `host-run.sh` 按宿主 uid 补上。
+
+无 GUI 也能验证 env 是否真的到了容器：用一个只打印环境的测试应用走
+`systemd-run` 跑一遍，输出里能看到 `DISPLAY=:7`，说明链路生效。
+
 `host-run.sh` 是一个**白名单执行器**（[host-run.sh](../packaging/linglong/host-run.sh)）：
 
 ```sh

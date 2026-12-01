@@ -65,6 +65,17 @@ if [ "$debug" = "1" ]; then
     export LINYAPS_LOG_LEVEL=DEBUG
 fi
 
+# systemd-run 的 unit 不继承容器环境。XAUTHORITY 在容器里是
+# /run/linglong/Xauthority，宿主上不存在，改用宿主家目录的 .Xauthority；
+# XDG_RUNTIME_DIR / DBUS 缺失时按宿主 uid 补上（dconf、portal 需要）。
+if [ -f "$HOME/.Xauthority" ]; then
+    export XAUTHORITY="$HOME/.Xauthority"
+else
+    unset XAUTHORITY
+fi
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
 cd "$dir" || exit 69
 shift 4
 # export 允许追加 --icon 之类的参数；build/run 不接受额外参数。

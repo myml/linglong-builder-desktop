@@ -71,6 +71,34 @@ type builderCommand struct {
 	unit string   // 玲珑模式下的 transient unit 名（用于停止）
 }
 
+// hostEnvPassthrough 是需要显式传进宿主 unit 的环境变量。
+//
+// systemd-run 启动的 transient unit 不会继承调用方的环境，只继承 systemd
+// user manager 启动时的环境；GUI/代理相关的变量在容器里存在、在 manager
+// 里可能没有，必须用 --setenv 显式传过去。
+//
+// 故意不含 XAUTHORITY：容器里的值形如 /run/linglong/Xauthority，宿主上
+// 不存在；host-run.sh 会改用宿主家目录的 .Xauthority。
+var hostEnvPassthrough = []string{
+	"DISPLAY",
+	"WAYLAND_DISPLAY",
+	"XDG_SESSION_TYPE",
+	"XDG_CURRENT_DESKTOP",
+	"QT_QPA_PLATFORM",
+	"GDK_BACKEND",
+	"PULSE_SERVER",
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"LC_MESSAGES",
+	"http_proxy",
+	"https_proxy",
+	"no_proxy",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
+}
+
 // newUnitName 生成一个合法的 systemd unit 名。
 func newUnitName(kind string) string {
 	return fmt.Sprintf("llbuilder-%s-%d-%d", kind, os.Getpid(), time.Now().UnixNano()%1_000_000)
@@ -100,8 +128,13 @@ func (a *App) builderCommand(kind, dir string, debug bool, sub, file string, ext
 	args := []string{
 		"--user", "--wait", "--pipe", "--collect",
 		"--unit=" + unit,
-		"/bin/sh", script, sub, dir, file, debugFlag,
 	}
+	for _, key := range hostEnvPassthrough {
+		if v := os.Getenv(key); v != "" {
+			args = append(args, "--setenv="+key+"="+v)
+		}
+	}
+	args = append(args, "/bin/sh", script, sub, dir, file, debugFlag)
 	if len(extra) > 0 {
 		args = append(args, "--")
 		args = append(args, extra...)

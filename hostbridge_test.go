@@ -120,3 +120,32 @@ func TestHostDataDirXDGOutsideHome(t *testing.T) {
 		t.Fatalf("hostDataDir = %q, want %q", got, want)
 	}
 }
+
+func TestBuilderCommandHostForwardsEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LINGLONG_APPID", "cn.org.linyaps.builder.desktop")
+	t.Setenv("DISPLAY", ":7")
+	t.Setenv("XAUTHORITY", "/run/linglong/Xauthority")
+	t.Setenv("LANG", "zh_CN.UTF-8")
+
+	a := &App{}
+	cmd, err := a.builderCommand("run", "/home/u/proj", false, "run", "linglong.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(cmd.args, "\x00")
+	if !strings.Contains(args, "--setenv=DISPLAY=:7") {
+		t.Fatalf("DISPLAY not forwarded: %q", args)
+	}
+	if !strings.Contains(args, "--setenv=LANG=zh_CN.UTF-8") {
+		t.Fatalf("LANG not forwarded: %q", args)
+	}
+	if strings.Contains(args, "XAUTHORITY") {
+		t.Fatalf("XAUTHORITY must not be forwarded (container path): %q", args)
+	}
+	if !strings.Contains(hostRunnerScript, "XAUTHORITY") {
+		t.Fatal("host-run.sh should normalize XAUTHORITY")
+	}
+}
