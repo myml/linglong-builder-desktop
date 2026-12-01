@@ -140,7 +140,7 @@ ln -sfn "$PREFIX/lib/x86_64-linux-gnu/webkitgtk-6.0" "$tmpdir"
 1. **替换时机**：`buildext.apt.depends` 的库是在 *build 之后* 才装进
    `$PREFIX` 的，构建脚本里改不到。所以启动脚本在**首次启动**时把
    `libwebkitgtk-6.0.so.4.*` 复制到
-   `$HOME/.cache/linglong-builder-desktop/webkit/<版本>/` 再 `sed`，
+   `${XDG_CACHE_HOME:-$HOME/.cache}/linglong-builder-desktop/webkit/<版本>/` 再 `sed`，
    只把该缓存目录放进 `LD_LIBRARY_PATH`。缓存按真实 soname 分目录，并记录
    生成时的 `$T`；应用/WebKit 升级导致 `$T` 变化时自动重建，避免软链失效。
 2. **不要把整个 `$PREFIX/lib` 放进 `LD_LIBRARY_PATH`**：里面可能有 libc 等
@@ -232,7 +232,8 @@ host-run.sh stop   <unit>
    local 模式保持现有的 `/proc` 扫描 + `kill`。
 
 6. `host-run.sh` 通过 `//go:embed` 打进二进制，首次运行释放到
-   `$HOME/.local/share/linglong-builder-desktop/host-run.sh`（0755），内容变化
+   `${XDG_DATA_HOME:-$HOME/.local/share}/linglong-builder-desktop/host-run.sh`
+   （0755，仅当 `XDG_DATA_HOME` 位于 `$HOME` 下才采用，否则回退），内容变化
    时覆盖；包内 `$PREFIX/share/linglong-builder-desktop/host-run.sh` 也装了一份
    备用。
 
@@ -275,7 +276,7 @@ LINGLONG_APPID=cn.org.linyaps.builder.desktop \
 ## 7. 备选：宿主 agent（bus 被收紧时）
 
 - 一个静态链接的 `ll-builder-agent`，systemd user service 常驻；
-- unix socket 放 `$HOME/.cache/linglong-builder-desktop/agent.sock`
+- unix socket 放 `${XDG_CACHE_HOME:-$HOME/.cache}/linglong-builder-desktop/agent.sock`
   （`$HOME` 与容器共享；`/run/user` 不共享）；
 - 协议：换行分隔 JSON，方法 `check/build/export/run/stop`，事件
   `log/exit`；与 6.1 的 `host-run.sh` 动作一一对应；

@@ -42,6 +42,7 @@ func TestBuilderCommandLocal(t *testing.T) {
 func TestBuilderCommandHost(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("LINGLONG_APPID", "cn.org.linyaps.builder.desktop")
 	a := &App{}
 	cmd, err := a.builderCommand("run", "/home/u/proj", true, "run", "linglong.yaml")
@@ -58,7 +59,7 @@ func TestBuilderCommandHost(t *testing.T) {
 		t.Fatalf("unit = %q", cmd.unit)
 	}
 
-	script := filepath.Join(home, filepath.FromSlash(hostRunnerRelPath))
+	script := filepath.Join(home, ".local", "share", "linglong-builder-desktop", "host-run.sh")
 	if st, err := os.Stat(script); err != nil || st.Mode()&0o111 == 0 {
 		t.Fatalf("host runner not executable: %v", err)
 	}
@@ -88,5 +89,34 @@ func TestFilterHostChatter(t *testing.T) {
 	}
 	if isHostChatter("Successfully build app") {
 		t.Fatal("unexpected chatter")
+	}
+}
+
+func TestHostDataDirXDGUnderHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	xdg := filepath.Join(home, "xdg-data")
+	t.Setenv("XDG_DATA_HOME", xdg)
+	got, err := hostDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(xdg, "linglong-builder-desktop")
+	if got != want {
+		t.Fatalf("hostDataDir = %q, want %q", got, want)
+	}
+}
+
+func TestHostDataDirXDGOutsideHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "/var/tmp/xdg-data")
+	got, err := hostDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".local", "share", "linglong-builder-desktop")
+	if got != want {
+		t.Fatalf("hostDataDir = %q, want %q", got, want)
 	}
 }

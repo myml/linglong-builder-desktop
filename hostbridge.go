@@ -15,8 +15,10 @@ import (
 //go:embed packaging/linglong/host-run.sh
 var hostRunnerScript string
 
-// hostRunnerRelPath 是 host-run.sh 在 $HOME 下的相对路径。
-const hostRunnerRelPath = ".local/share/linglong-builder-desktop/host-run.sh"
+const (
+	hostRunnerDirName  = "linglong-builder-desktop"
+	hostRunnerFileName = "host-run.sh"
+)
 
 // inLinglong 通过 LINGLONG_APPID 判断当前进程是否运行在玲珑容器里。
 // ll-cli / ll-builder 会为每个应用进程注入该变量；普通桌面启动时为空。
@@ -24,14 +26,29 @@ func inLinglong() bool {
 	return strings.TrimSpace(os.Getenv("LINGLONG_APPID")) != ""
 }
 
-// hostRunnerPath 把 host-run.sh 释放到共享的 $HOME 并返回宿主可见的路径。
-// 内容变化时覆盖写入（应用升级后脚本也会更新）。
-func (a *App) hostRunnerPath() (string, error) {
+// hostDataDir 返回宿主可见的数据目录：优先 XDG_DATA_HOME，但必须落在共享的
+// $HOME 下（容器里的 /var 等目录与宿主不共享，写进去宿主看不到）。
+func hostDataDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("无法获取家目录：%w", err)
 	}
-	p := filepath.Join(home, filepath.FromSlash(hostRunnerRelPath))
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && filepath.IsAbs(xdg) {
+		if rel, err := filepath.Rel(home, xdg); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return filepath.Join(xdg, hostRunnerDirName), nil
+		}
+	}
+	return filepath.Join(home, ".local", "share", hostRunnerDirName), nil
+}
+
+// hostRunnerPath 把 host-run.sh 释放到共享的 $HOME 并返回宿主可见的路径。
+// 内容变化时覆盖写入（应用升级后脚本也会更新）。
+func (a *App) hostRunnerPath() (string, error) {
+	dir, err := hostDataDir()
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, hostRunnerFileName)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return "", fmt.Errorf("创建宿主执行目录失败：%w", err)
 	}

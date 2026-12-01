@@ -24,7 +24,7 @@ fi
 
 # 首次启动（或应用/WebKit 升级后）把 libwebkitgtk 复制到可写的家目录缓存并改写
 # helper 路径。缓存里记录当时使用的 $T，$T 变了就重建，避免指向已失效的软链。
-C="$HOME/.cache/linglong-builder-desktop/webkit/$(basename "$src")"
+C="${XDG_CACHE_HOME:-$HOME/.cache}/linglong-builder-desktop/webkit/$(basename "$src")"
 if [ ! -s "$C/libwebkitgtk-6.0.so.4" ] || [ "$(cat "$C/tmpdir" 2>/dev/null)" != "$T" ]; then
     rm -rf "$C"
     mkdir -p "$C"
