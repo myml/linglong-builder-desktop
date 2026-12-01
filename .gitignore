@@ -14,3 +14,8 @@ frontend/node_modules
 
 # git worktree（独立分支的隔离工作区，内容归属各自分支，不入库）
 /worktree/
+
+# ll-builder（玲珑打包）的源码/缓存目录与导出产物
+/linglong/
+*.uab
+*.layer

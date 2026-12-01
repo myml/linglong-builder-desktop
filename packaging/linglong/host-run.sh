@@ -1,0 +1,74 @@
+#!/bin/sh
+# 宿主侧执行入口：由玲珑包内的应用释放到 $HOME，经 systemd-run 在宿主 systemd
+# user manager 上执行（见 docs/linglong-packaging.md）。
+#
+# 只接受固定动作，不接受任意 shell 字符串；项目目录必须位于 $HOME 下。
+#
+# 用法：
+#   host-run.sh check
+#   host-run.sh open   <dir>
+#   host-run.sh build  <dir> <linglong.yaml> <debug:0|1>
+#   host-run.sh export <dir> <linglong.yaml> <debug:0|1> [-- <额外参数>]
+#   host-run.sh run    <dir> <linglong.yaml> <debug:0|1>
+#   host-run.sh stop   <unit>
+set -u
+
+kind=${1:-}
+case "$kind" in
+check)
+    exec ll-builder --version
+    ;;
+open)
+    dir=${2:-}
+    case "$dir" in
+    "$HOME"/*) ;;
+    *)
+        echo "host-run: dir must be under \$HOME: $dir" >&2
+        exit 65
+        ;;
+    esac
+    exec xdg-open "$dir"
+    ;;
+stop)
+    unit=${2:-}
+    case "$unit" in
+    llbuilder-*) exec systemctl --user stop "$unit" ;;
+    *) echo "host-run: invalid unit" >&2; exit 64 ;;
+    esac
+    ;;
+build | export | run) ;;
+*)
+    echo "host-run: unsupported action: $kind" >&2
+    exit 64
+    ;;
+esac
+
+dir=${2:-}
+file=${3:-}
+debug=${4:-0}
+
+case "$dir" in
+"$HOME"/*) ;;
+*)
+    echo "host-run: project dir must be under \$HOME: $dir" >&2
+    exit 65
+    ;;
+esac
+case "$file" in
+*/* | "") echo "host-run: invalid manifest name" >&2; exit 66 ;;
+esac
+[ -d "$dir" ] || { echo "host-run: no such dir: $dir" >&2; exit 67; }
+[ -f "$dir/$file" ] || { echo "host-run: no such manifest: $dir/$file" >&2; exit 68; }
+
+if [ "$debug" = "1" ]; then
+    export LINYAPS_BACKTRACE=true
+    export LINYAPS_LOG_LEVEL=DEBUG
+fi
+
+cd "$dir" || exit 69
+shift 4
+# export 允许追加 --icon 之类的参数；build/run 不接受额外参数。
+if [ "$kind" = "export" ] && [ "$#" -gt 0 ] && [ "$1" = "--" ]; then
+    shift
+fi
+exec ll-builder "$kind" -f "$file" "$@"

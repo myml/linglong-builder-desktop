@@ -1,0 +1,92 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestInLinglong(t *testing.T) {
+	t.Setenv("LINGLONG_APPID", "")
+	if inLinglong() {
+		t.Fatal("expected false without LINGLONG_APPID")
+	}
+	t.Setenv("LINGLONG_APPID", "cn.org.linyaps.builder.desktop")
+	if !inLinglong() {
+		t.Fatal("expected true with LINGLONG_APPID")
+	}
+}
+
+func TestBuilderCommandLocal(t *testing.T) {
+	t.Setenv("LINGLONG_APPID", "")
+	a := &App{}
+	cmd, err := a.builderCommand("build", "/tmp/proj", false, "build", "linglong.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.name != "ll-builder" {
+		t.Fatalf("name = %q", cmd.name)
+	}
+	if cmd.dir != "/tmp/proj" {
+		t.Fatalf("dir = %q", cmd.dir)
+	}
+	if got := strings.Join(cmd.args, " "); got != "build -f linglong.yaml" {
+		t.Fatalf("args = %q", got)
+	}
+	if cmd.unit != "" {
+		t.Fatalf("unit = %q", cmd.unit)
+	}
+}
+
+func TestBuilderCommandHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("LINGLONG_APPID", "cn.org.linyaps.builder.desktop")
+	a := &App{}
+	cmd, err := a.builderCommand("run", "/home/u/proj", true, "run", "linglong.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.name != "systemd-run" {
+		t.Fatalf("name = %q", cmd.name)
+	}
+	if cmd.dir != "" {
+		t.Fatalf("dir should be empty, got %q", cmd.dir)
+	}
+	if !strings.HasPrefix(cmd.unit, "llbuilder-run-") {
+		t.Fatalf("unit = %q", cmd.unit)
+	}
+
+	script := filepath.Join(home, filepath.FromSlash(hostRunnerRelPath))
+	if st, err := os.Stat(script); err != nil || st.Mode()&0o111 == 0 {
+		t.Fatalf("host runner not executable: %v", err)
+	}
+	if buf, err := os.ReadFile(script); err != nil || string(buf) != hostRunnerScript {
+		t.Fatalf("host runner content mismatch: %v", err)
+	}
+
+	args := strings.Join(cmd.args, " ")
+	for _, want := range []string{
+		"--user", "--wait", "--pipe", "--collect",
+		"--unit=" + cmd.unit, "/bin/sh", script,
+		"run /home/u/proj linglong.yaml 1",
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("args missing %q: %q", want, args)
+		}
+	}
+}
+
+func TestFilterHostChatter(t *testing.T) {
+	in := "Running as unit: x\nFinished with result: success\nhello\nMemory peak: 1M\nworld\n"
+	if got := filterHostChatter(in); got != "hello\nworld\n" {
+		t.Fatalf("filterHostChatter = %q", got)
+	}
+	if !isHostChatter("Service runtime: 4ms") {
+		t.Fatal("expected chatter")
+	}
+	if isHostChatter("Successfully build app") {
+		t.Fatal("unexpected chatter")
+	}
+}

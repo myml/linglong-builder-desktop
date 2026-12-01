@@ -1,0 +1,45 @@
+#!/bin/sh
+# 玲珑容器里的启动包装脚本（构建时由 linglong.yaml 生成并替换 @APP_FILES@ / @WK_TMP@）。
+#
+# 为什么需要它：
+#   1. WebKitGTK 的 helper 进程目录（WebKitWebProcess / WebKitNetworkProcess /
+#      injected-bundle）是编译期写死的 /usr/lib/<triplet>/webkitgtk-6.0，
+#      但玲珑应用装在 /opt/apps/<id>/files 下，容器 /usr 只读、无法补软链。
+#      这里按 cn.linyaps.tauri.demo 的做法，把该字符串等长替换成 /tmp 下的随机
+#      目录，启动时再把该目录软链到包内真实位置（等长是为了不破坏 ELF 字符串表）。
+#   2. WebKitGTK 的 bwrap 进程沙箱在玲珑容器内起不来（嵌套 user namespace +
+#      dbus proxy），这里关闭它；外层的玲珑沙箱仍然生效。
+set -u
+
+P=@APP_FILES@
+T=@WK_TMP@
+
+# 包内的 webkit 运行库（由 buildext.apt.depends 自动装进 $PREFIX/lib）
+src=$(readlink -f "$P/lib/x86_64-linux-gnu/libwebkitgtk-6.0.so.4" 2>/dev/null)
+[ -n "${src:-}" ] || src=$(ls "$P"/lib/x86_64-linux-gnu/libwebkitgtk-6.0.so.4.* 2>/dev/null | head -n 1)
+if [ -z "${src:-}" ]; then
+    echo "linglong-builder-desktop: bundled libwebkitgtk-6.0 not found" >&2
+    exec "$P/bin/linglong-builder-desktop-bin" "$@"
+fi
+
+# 首次启动（或应用/WebKit 升级后）把 libwebkitgtk 复制到可写的家目录缓存并改写
+# helper 路径。缓存里记录当时使用的 $T，$T 变了就重建，避免指向已失效的软链。
+C="$HOME/.cache/linglong-builder-desktop/webkit/$(basename "$src")"
+if [ ! -s "$C/libwebkitgtk-6.0.so.4" ] || [ "$(cat "$C/tmpdir" 2>/dev/null)" != "$T" ]; then
+    rm -rf "$C"
+    mkdir -p "$C"
+    cp -f "$src" "$C/libwebkitgtk-6.0.so.4"
+    sed -i -b "s|/usr/lib/x86_64-linux-gnu/webkitgtk-6.0|$T|g" "$C/libwebkitgtk-6.0.so.4"
+    printf '%s\n' "$T" > "$C/tmpdir"
+fi
+
+# WebKit 通过固定路径找 helper，这里提供 /tmp/<等长随机名> -> 包内 helper 目录
+rm -rf "$T"
+ln -sfn "$P/lib/x86_64-linux-gnu/webkitgtk-6.0" "$T"
+
+# 只把「改写过的 webkit 库」放进 LD_LIBRARY_PATH；其余库由玲珑的 rpath 负责，
+# 不要把整个 $PREFIX/lib 塞进来（会和 base 的 libc/系统库冲突）。
+export LD_LIBRARY_PATH="$C"
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+
+exec "$P/bin/linglong-builder-desktop-bin" "$@"

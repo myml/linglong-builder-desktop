@@ -698,11 +698,15 @@ func (a *App) toolRun(dir string, seconds int, debug bool) string {
 	}
 	// 清理上次异常退出残留的 ll-builder run / ll-box 进程，避免容器越堆越多。
 	a.sweepRunProcesses(dir)
-	cs, err := a.startCommandStream("run", dir, debugEnv(debug), "ll-builder", "run", "-f", "linglong.yaml")
+	cmd, err := a.builderCommand("run", dir, debug, "run", "linglong.yaml")
 	if err != nil {
 		return toolResultWithStatus("error", -1, "无法执行 ll-builder run："+err.Error(), "")
 	}
-	a.setRunProc(cs, dir)
+	cs, err := a.startCommandStream("run", cmd.dir, debugEnv(debug), cmd.name, cmd.args...)
+	if err != nil {
+		return toolResultWithStatus("error", -1, "无法执行 ll-builder run："+err.Error(), "")
+	}
+	a.setRunProc(cs, dir, cmd.unit)
 	startedAt := time.Now()
 
 	// 进程退出（用户关窗口、启动失败、被 stop）时通知前端复位「运行中」状态。
@@ -806,10 +810,15 @@ func promptTail(s string, n int) string {
 }
 
 // runToolCommand 执行一条构建/导出命令，返回完整日志与退出码。
-func (a *App) runToolCommand(logType, dir string, debug bool, name string, args ...string) (string, int) {
-	cs, err := a.startCommandStream(logType, dir, debugEnv(debug), name, args...)
+// 普通桌面直接调用 ll-builder；玲珑容器内经 systemd-run 交给宿主执行。
+func (a *App) runToolCommand(logType, dir string, debug bool, sub string, extra ...string) (string, int) {
+	cmd, err := a.builderCommand(logType, dir, debug, sub, "linglong.yaml", extra...)
 	if err != nil {
-		return "无法执行 " + name + "：" + err.Error(), -1
+		return "无法执行 " + sub + "：" + err.Error(), -1
+	}
+	cs, err := a.startCommandStream(logType, cmd.dir, debugEnv(debug), cmd.name, cmd.args...)
+	if err != nil {
+		return "无法执行 " + sub + "：" + err.Error(), -1
 	}
 	_ = cs.wait()
 	return cs.buf.string(), cs.exitCode()
@@ -818,7 +827,7 @@ func (a *App) runToolCommand(logType, dir string, debug bool, name string, args 
 // toolBuild 在项目目录执行 ll-builder build，输出经 cmd:log（build）实时推送，
 // 与「源码与构建」步骤的构建按钮行为一致，返回「状态码 + 结论 + 完整日志」。
 func (a *App) toolBuild(dir string, debug bool) string {
-	out, code := a.runToolCommand("build", dir, debug, "ll-builder", "build", "-f", "linglong.yaml")
+	out, code := a.runToolCommand("build", dir, debug, "build")
 	if code == 0 {
 		return toolResult(0, "构建成功", out)
 	}
@@ -827,7 +836,7 @@ func (a *App) toolBuild(dir string, debug bool) string {
 
 // toolExport 在项目目录执行 ll-builder export，输出经 cmd:log（export）实时推送。
 func (a *App) toolExport(dir string, debug bool) string {
-	out, code := a.runToolCommand("export", dir, debug, "ll-builder", "export", "-f", "linglong.yaml")
+	out, code := a.runToolCommand("export", dir, debug, "export")
 	if code != 0 {
 		return toolResult(code, "导出失败，详见日志", out)
 	}

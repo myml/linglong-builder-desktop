@@ -514,6 +514,7 @@ type App struct {
 	runMu      sync.Mutex
 	runProc    *commandStream
 	runDir     string
+	runUnit    string
 	runStart   time.Time
 	runStopped bool // 当前/最近一次运行是否被 StopRun 主动终止
 }
@@ -625,10 +626,11 @@ func (cs *commandStream) exitCode() int {
 
 // 运行态管理：记录当前「测试运行」进程，供 stop 工具与 build/export 前的中断使用。
 
-func (a *App) setRunProc(cs *commandStream, dir string) {
+func (a *App) setRunProc(cs *commandStream, dir, unit string) {
 	a.runMu.Lock()
 	a.runProc = cs
 	a.runDir = dir
+	a.runUnit = unit
 	a.runStart = time.Now()
 	a.runStopped = false
 	a.runMu.Unlock()
@@ -654,6 +656,7 @@ func (a *App) clearRunProc(cs *commandStream) {
 	a.runMu.Lock()
 	if a.runProc == cs {
 		a.runProc = nil
+		a.runUnit = ""
 	}
 	a.runMu.Unlock()
 }
@@ -663,6 +666,10 @@ func (a *App) clearRunProc(cs *commandStream) {
 // 所以按 /proc 精确匹配「命令行含 ll-builder run 且工作目录是本项目」的进程，
 // 再连同其子孙一起结束，避免留下孤儿容器。
 func (a *App) sweepRunProcesses(dir string) {
+	// 玲珑容器里看不到宿主进程，宿主 unit 由 StopRun 通过 systemd 停止。
+	if inLinglong() {
+		return
+	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return
@@ -735,7 +742,10 @@ func (a *App) sweepRunProcesses(dir string) {
 func (a *App) StopRun() error {
 	a.runMu.Lock()
 	cs := a.runProc
+	unit := a.runUnit
+	dir := a.runDir
 	a.runProc = nil
+	a.runUnit = ""
 	if cs != nil {
 		a.runStopped = true
 	}
@@ -743,19 +753,17 @@ func (a *App) StopRun() error {
 	if cs == nil {
 		return nil
 	}
-	killProcessGroup(cs.cmd)
-	a.sweepRunProcesses(a.runDirOf(cs))
-	return nil
-}
-
-// runDirOf 返回某个运行句柄对应的项目目录（StopRun 清理残留进程用）。
-func (a *App) runDirOf(cs *commandStream) string {
-	a.runMu.Lock()
-	defer a.runMu.Unlock()
-	if a.runProc == cs {
-		return a.runDir
+	var stopErr error
+	if unit != "" {
+		// 玲珑模式下真正跑 ll-builder 的是宿主 unit，必须让宿主 systemd 停它；
+		// 只 kill 容器里的 systemd-run 客户端不会结束 unit。
+		stopErr = a.stopHostUnit(unit)
 	}
-	return ""
+	killProcessGroup(cs.cmd)
+	if !inLinglong() {
+		a.sweepRunProcesses(dir)
+	}
+	return stopErr
 }
 
 // maxStreamLines 是命令输出保留的尾部行数（够模型看结论，又不吃内存）。
@@ -787,6 +795,7 @@ func (a *App) startCommandStream(logType, dir string, extraEnv []string, name st
 
 	cs := &commandStream{cmd: cmd, buf: newLogTail(maxStreamLines), exited: make(chan struct{})}
 	var wg sync.WaitGroup
+	filterChatter := inLinglong()
 	consume := func(r io.Reader) {
 		defer wg.Done()
 		sc := bufio.NewScanner(r)
@@ -794,6 +803,9 @@ func (a *App) startCommandStream(logType, dir string, extraEnv []string, name st
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
 			line := stripANSI(sc.Text())
+			if filterChatter && isHostChatter(line) {
+				continue
+			}
 			cs.buf.add(line)
 			if a.app != nil {
 				a.app.Event.Emit(cmdLogEvent, logType, line)
@@ -841,8 +853,35 @@ func splitLines(data []byte, atEOF bool) (advance int, token []byte, err error) 
 	return 0, nil, nil
 }
 
-// CheckTool reports whether the local ll-builder CLI is available and its version.
+// CheckTool reports whether ll-builder is available and its version.
+// Inside a Linyaps container it asks the host through systemd-run instead of
+// looking at the container's PATH.
 func (a *App) CheckTool() (map[string]any, error) {
+	if inLinglong() {
+		script, err := a.hostRunnerPath()
+		if err != nil {
+			return map[string]any{
+				"available": false,
+				"version":   "",
+				"message":   "无法准备宿主执行脚本：" + err.Error(),
+			}, nil
+		}
+		out, err := runCommand("systemd-run", "--user", "--wait", "--pipe", "--collect",
+			"/bin/sh", script, "check")
+		if err != nil {
+			return map[string]any{
+				"available": false,
+				"version":   "",
+				"message":   "无法通过宿主 systemd-run 调用 ll-builder：" + err.Error(),
+			}, nil
+		}
+		ver := strings.TrimSpace(filterHostChatter(out))
+		return map[string]any{
+			"available": true,
+			"version":   ver,
+			"message":   "已通过宿主 systemd-run 找到 ll-builder",
+		}, nil
+	}
 	path, err := exec.LookPath("ll-builder")
 	if err != nil {
 		return map[string]any{
@@ -918,6 +957,17 @@ func (a *App) OpenProjectDir(projectDir string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("项目路径不是目录: %s", dir)
 	}
+	if inLinglong() {
+		script, err := a.hostRunnerPath()
+		if err != nil {
+			return "", err
+		}
+		if _, err := runCommand("systemd-run", "--user", "--wait", "--pipe", "--collect",
+			"/bin/sh", script, "open", dir); err != nil {
+			return "", fmt.Errorf("打开目录失败（宿主 systemd-run）: %w", err)
+		}
+		return dir, nil
+	}
 	if _, err := runCommand("xdg-open", dir); err != nil {
 		return "", fmt.Errorf("打开目录失败（需要系统文件管理器）: %w", err)
 	}
@@ -932,7 +982,11 @@ func (a *App) Build(projectDir, content string, debug bool) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(target)
-	return a.runCommandStream("build", dir, debugEnv(debug), "ll-builder", "build", "-f", filepath.Base(target))
+	cmd, err := a.builderCommand("build", dir, debug, "build", filepath.Base(target))
+	if err != nil {
+		return "", err
+	}
+	return a.runCommandStream("build", cmd.dir, debugEnv(debug), cmd.name, cmd.args...)
 }
 
 // Export writes linglong.yaml and runs `ll-builder export`.
@@ -944,8 +998,11 @@ func (a *App) Export(projectDir, content string, debug bool) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(target)
-	args := []string{"export", "-f", filepath.Base(target)}
-	return a.runCommandStream("export", dir, debugEnv(debug), "ll-builder", args...)
+	cmd, err := a.builderCommand("export", dir, debug, "export", filepath.Base(target))
+	if err != nil {
+		return "", err
+	}
+	return a.runCommandStream("export", cmd.dir, debugEnv(debug), cmd.name, cmd.args...)
 }
 
 // Run writes linglong.yaml and runs `ll-builder run` to test the application.
@@ -959,11 +1016,15 @@ func (a *App) Run(projectDir, content string, debug bool) (string, error) {
 	if a.currentRun() != nil {
 		return "", fmt.Errorf("已有应用正在运行，请先停止")
 	}
-	cs, err := a.startCommandStream("run", dir, debugEnv(debug), "ll-builder", "run", "-f", filepath.Base(target))
+	cmd, err := a.builderCommand("run", dir, debug, "run", filepath.Base(target))
 	if err != nil {
 		return "", err
 	}
-	a.setRunProc(cs, dir)
+	cs, err := a.startCommandStream("run", cmd.dir, debugEnv(debug), cmd.name, cmd.args...)
+	if err != nil {
+		return "", err
+	}
+	a.setRunProc(cs, dir, cmd.unit)
 	go func() {
 		code := cs.exitCode()
 		stopped := a.runWasStopped()

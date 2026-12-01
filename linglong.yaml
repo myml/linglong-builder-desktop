@@ -1,0 +1,108 @@
+# 把本应用自身打包成玲珑应用（Linyaps）。
+#
+# 用法（在仓库根目录）：
+#   ll-builder build -f linglong.yaml
+#   ll-builder run   -f linglong.yaml
+#   ll-builder export -f linglong.yaml
+#
+# 说明见 docs/linglong-packaging.md：UI 跑在玲珑沙箱里；构建/导出/试运行通过
+# systemd-run 交给宿主的 ll-builder 执行（容器内没有 ll-builder 和
+# /var/lib/linglong，也不适合嵌套容器）。
+version: "1"
+
+package:
+  id: cn.org.linyaps.builder.desktop
+  name: linglong-builder-desktop
+  version: 0.1.0.0
+  kind: app
+  description: |
+    玲珑工程构建器：图形化生成 linglong.yaml、调用 ll-builder 构建/导出/试运行
+    如意玲珑应用，并内置可调用工具的 AI 助手。
+
+command:
+  - start-linglong-builder-desktop
+
+base: org.deepin.base/25.2.1
+
+# 运行时缺失的 GTK4 / WebKitGTK 6.0 由 buildext 自动装进 $PREFIX（含依赖闭包），
+# 不依赖 base 里是否有 gtk4/webkit（25.2 的 base 只有 gtk3）。
+buildext:
+  apt:
+    depends:
+      - libgtk-4-1
+      - libwebkitgtk-6.0-4
+
+build: |
+  set -e
+  export DEBIAN_FRONTEND=noninteractive
+
+  # 构建期依赖（base 25.2 自带 apt/gcc，但缺 gtk4/webkit 开发包与 curl/xz）
+  apt-get update
+  apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils build-essential pkg-config git \
+      libgtk-4-dev libwebkitgtk-6.0-dev
+
+  # go.mod 要求 Go 1.25；base 的 golang 版本不够。
+  # go.dev / nodejs.org 在国内偶发卡住，优先用镜像；失败再回源站。
+  fetch() {
+      out=$1; shift
+      for url in "$@"; do
+          if curl -fL --retry 2 --retry-delay 2 --connect-timeout 10 --max-time 900 "$url" -o "$out"; then
+              return 0
+          fi
+          echo "download failed, try next mirror: $url" >&2
+      done
+      return 1
+  }
+
+  fetch /tmp/go.tar.gz \
+      https://mirrors.aliyun.com/golang/go1.25.0.linux-amd64.tar.gz \
+      https://go.dev/dl/go1.25.0.linux-amd64.tar.gz
+  tar -C /usr/local -xzf /tmp/go.tar.gz
+  export PATH=/usr/local/go/bin:$PATH
+
+  # Vite 8 要求 Node >= 20.19 / 22.12
+  fetch /tmp/node.tar.xz \
+      https://npmmirror.com/mirrors/node/v24.10.0/node-v24.10.0-linux-x64.tar.xz \
+      https://nodejs.org/dist/v24.10.0/node-v24.10.0-linux-x64.tar.xz
+  tar -C /opt -xJf /tmp/node.tar.xz
+  export PATH=/opt/node-v24.10.0-linux-x64/bin:$PATH
+
+  # 容器里 proxy.golang.org 不可达；npm 官方源可用
+  export GOPROXY=https://goproxy.cn,direct
+  export GOSUMDB=off
+  # 构建容器里没有 HOME，Go 无法推导默认缓存目录
+  export HOME="${HOME:-/root}"
+  export GOPATH=/root/go
+  export GOMODCACHE="$GOPATH/pkg/mod"
+  export GOCACHE=/root/.cache/go-build
+
+  cd /project
+  mkdir -p "$PREFIX/bin"
+
+  # 前端先构建，Go 的 //go:embed all:frontend/dist 才能嵌入
+  (cd frontend && npm ci --no-audit --no-fund && PRODUCTION=true npm run build)
+
+  # Wails v3 生产构建（CGO + gtk4/webkit6；不需要 wails3 CLI，
+  # 绑定已提交在 frontend/bindings/，桌面文件我们自己装）
+  CGO_ENABLED=1 go build -tags production -trimpath -buildvcs=false \
+      -ldflags='-w -s' -o "$PREFIX/bin/linglong-builder-desktop-bin" .
+
+  # WebKit helper 目录的等长 /tmp 路径（见 packaging/linglong/start.sh.in）
+  orig=/usr/lib/x86_64-linux-gnu/webkitgtk-6.0
+  tmpdir=$(mktemp -d "/tmp/wk$(printf 'X%.0s' $(seq 1 $((${#orig} - 7))))")
+  rmdir "$tmpdir"
+
+  sed -e "s|@APP_FILES@|$PREFIX|g" \
+      -e "s|@WK_TMP@|$tmpdir|g" \
+      packaging/linglong/start.sh.in > "$PREFIX/bin/start-linglong-builder-desktop"
+  chmod 0755 "$PREFIX/bin/start-linglong-builder-desktop"
+
+  install -Dm644 packaging/linglong/cn.org.linyaps.builder.desktop.desktop \
+      "$PREFIX/share/applications/cn.org.linyaps.builder.desktop.desktop"
+  install -Dm644 build/appicon.png \
+      "$PREFIX/share/icons/hicolor/128x128/apps/cn.org.linyaps.builder.desktop.png"
+
+  # 让 app 能找到宿主侧执行入口（宿主的 $HOME 与容器共享）
+  install -Dm755 packaging/linglong/host-run.sh \
+      "$PREFIX/share/linglong-builder-desktop/host-run.sh"

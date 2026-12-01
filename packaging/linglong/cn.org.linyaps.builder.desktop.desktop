@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Linglong 工程构建器
+Name[en_US]=Linglong Builder
+GenericName=Linglong Builder
+GenericName[en_US]=Linglong Builder
+Comment=图形化生成、构建、导出如意玲珑应用
+Comment[en_US]=Build and export Linyaps applications graphically
+Exec=start-linglong-builder-desktop
+Icon=cn.org.linyaps.builder.desktop
+Categories=Development;IDE;
+Terminal=false
+StartupNotify=true
