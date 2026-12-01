@@ -35,6 +35,7 @@ import {
   chooseDirectory,
   createProject,
   getHomeDir,
+  appVersion as getAppVersion,
   hasWailsBackend,
   importProject,
   listRecentProjects,
@@ -131,6 +132,7 @@ export default function App() {
   const [debugLog, setDebugLog] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [toolStatus, setToolStatus] = useState({ available: false, version: '', message: '检查中…' })
+  const [version, setVersion] = useState('')
   // 视图：home=首页，create=新建项目（选择模板 + 项目名），import=导入项目（Git 地址），wizard=分步向导，ai=AI 服务设置页。
   const [view, setView] = useState<'home' | 'create' | 'import' | 'wizard' | 'ai'>('home')
   // 从哪个视图进入 AI 页：返回按钮恢复原视图（向导或首页）。
@@ -153,6 +155,10 @@ export default function App() {
   const aiRunStarted = useRef(0)
   const projectDirRef = useRef(projectDir)
   projectDirRef.current = projectDir
+  // 版本号来自后端 RuntimeInfo（desktop/server 都可用），浏览器模式为空。
+  useEffect(() => {
+    void getAppVersion().then(setVersion)
+  }, [])
   // 磁盘上 linglong.yaml 当前内容的快照：项目没有「保存」按钮，表单只在构建/导出/
   // 试运行时才写盘。发消息给 AI 前用它判断表单是否有未保存的修改（有则先自动写盘），
   // 避免 AI 按旧磁盘内容覆盖用户编辑，或用户点构建把 AI 的修改覆盖回去。
@@ -765,7 +771,14 @@ export default function App() {
             <Package className="size-5" />
           </div>
           <div>
-            <h1 className="font-heading text-lg font-semibold">Linglong 工程构建器</h1>
+            <h1 className="font-heading text-lg font-semibold">
+              Linglong 工程构建器
+              {version && (
+                <span className="ml-2 align-middle text-xs font-normal text-muted-foreground">
+                  v{version}
+                </span>
+              )}
+            </h1>
             <p className="text-sm text-muted-foreground">分步生成 linglong.yaml 并调用本地 ll-builder 构建</p>
           </div>
         </div>

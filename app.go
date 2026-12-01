@@ -404,7 +404,7 @@ func (a *App) RuntimeInfo() (map[string]string, error) {
 	if application.System.IsServer() {
 		mode = "server"
 	}
-	return map[string]string{"mode": mode}, nil
+	return map[string]string{"mode": mode, "version": appVersion}, nil
 }
 
 // ListDirectory 列出目录 dir 下的一级子项，目录排在文件之前、各自按名称排序，

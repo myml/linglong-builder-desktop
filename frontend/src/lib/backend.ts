@@ -54,6 +54,16 @@ export async function runtimeMode(): Promise<RuntimeMode> {
   }
 }
 
+/** 查询应用版本号；浏览器模式或调用失败时返回空串。 */
+export async function appVersion(): Promise<string> {
+  try {
+    const info = (await App.RuntimeInfo()) ?? {}
+    return info['version'] ?? ''
+  } catch {
+    return ''
+  }
+}
+
 /** 列出目录 dir 下的一级子项（目录优先、按名称排序）。浏览器模式返回空列表。 */
 export async function listDirectory(dir: string): Promise<DirEntry[]> {
   if (!hasWailsBackend()) return []
