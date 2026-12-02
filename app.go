@@ -135,10 +135,14 @@ func expandHome(p string) (string, error) {
 }
 
 // RecentProject 一条最近打开/创建的项目记录。
+// Name 为项目目录名；ID / Description 来自项目 linglong.yaml 的
+// package.id / package.description，返回列表时现读，保证卡片信息与文件一致。
 type RecentProject struct {
-	Dir       string `json:"dir"`
-	Name      string `json:"name"`
-	UpdatedAt int64  `json:"updatedAt"`
+	Dir         string `json:"dir"`
+	Name        string `json:"name"`
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	UpdatedAt   int64  `json:"updatedAt"`
 }
 
 const recentLimit = 10
@@ -204,11 +208,16 @@ func recordRecent(dir string) {
 }
 
 // ListRecentProjects 返回最近项目列表（过滤掉已不存在的目录，按最近使用时间倒序）。
+// 每条记录都会现场读取项目 linglong.yaml 的 package.id / package.description，
+// 供首页卡片展示「应用 ID / 应用介绍」；读取失败时这两项为空字符串。
 func (a *App) ListRecentProjects() ([]RecentProject, error) {
 	list := loadRecent()
 	out := make([]RecentProject, 0, len(list))
 	for _, r := range list {
 		if info, err := os.Stat(r.Dir); err == nil && info.IsDir() {
+			summary := readProjectSummary(r.Dir)
+			r.ID = summary.ID
+			r.Description = summary.Description
 			out = append(out, r)
 		}
 	}

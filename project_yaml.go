@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -337,6 +338,33 @@ func encodeYAML(root *yaml.Node) (string, error) {
 		return "", fmt.Errorf("输出 YAML 失败：%v", err)
 	}
 	return buf.String(), nil
+}
+
+// projectSummary 是项目清单里用于列表/卡片展示的最小信息。
+type projectSummary struct {
+	ID          string
+	Description string
+}
+
+// readProjectSummary 读取项目目录下 linglong.yaml 的应用 ID 与介绍。
+// 文件缺失、不可读或 YAML 不合法时返回零值而不是报错——最近项目列表
+// 只是展示用途，单个坏项目不应该让整页变空。这里按节点读取标量值，
+// 不做 validateLinglong 的完整校验（旧项目可能缺字段），也避免字段写成
+// 数字等非字符串类型时整份摘要都读不出来。
+func readProjectSummary(dir string) projectSummary {
+	data, err := os.ReadFile(filepath.Join(dir, projectYAMLName))
+	if err != nil {
+		return projectSummary{}
+	}
+	root, err := parseYAML(string(data))
+	if err != nil {
+		return projectSummary{}
+	}
+	pkg := lookup(root, "package")
+	return projectSummary{
+		ID:          scalarText(lookup(pkg, "id")),
+		Description: scalarText(lookup(pkg, "description")),
+	}
 }
 
 // checkProjectYAML 校验 linglong.yaml 内容（供 AI 写文件前的快速检查使用）。

@@ -86,10 +86,16 @@ export interface TemplateInfo {
   yaml: string
 }
 
-/** 一条最近打开/创建的项目记录。 */
+/**
+ * 一条最近打开/创建的项目记录。
+ * name 为项目目录名；id / description 由后端现场读取项目 linglong.yaml 的
+ * package.id / package.description 得到，可能为空字符串（项目还没写清单时）。
+ */
 export interface RecentProject {
   dir: string
   name: string
+  id: string
+  description: string
   updatedAt: number
 }
 

@@ -9,6 +9,9 @@ React + shadcn-ui 界面，并把「构建」「导出」按钮接入本机的
 ## 功能
 
 - 与纯前端版本相同的 5 步向导（模板 / 基础信息 / 构建环境 / 源码与构建 / 导出）
+- 首页：新建 / 导入 / 打开现有项目三个入口；最近项目以卡片展示**项目名、应用 ID、
+  应用介绍**（后两项现读项目 `linglong.yaml` 的 `package.id` / `package.description`），
+  点击卡片继续编辑
 - 启动时检测本机是否安装 `ll-builder`，标题栏显示状态点 + 版本号（如 `ll-builder 1.14.0`；未安装为红点）
 - 步骤 4「构建」：把表单生成的 `linglong.yaml` 写入项目目录，
   并调用 `ll-builder build -f linglong.yaml` 在对应目录执行

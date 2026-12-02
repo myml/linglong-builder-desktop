@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,6 +115,62 @@ func TestRecentAndOpenProject(t *testing.T) {
 	}
 	if content, err := app.ReadProject(dir); err != nil || !strings.Contains(content, "version: '1'") {
 		t.Fatalf("ReadProject = %q, err=%v", content, err)
+	}
+}
+
+// TestListRecentProjectsReadsAppSummary 验证最近项目列表会现场读取
+// linglong.yaml 的 package.id / package.description（首页卡片展示用），
+// 且文件缺失或 YAML 损坏时不影响列表本身。
+func TestListRecentProjectsReadsAppSummary(t *testing.T) {
+	app := &App{}
+	root := t.TempDir()
+	recentFilePathOverride = filepath.Join(t.TempDir(), "recent.json")
+	t.Cleanup(func() { recentFilePathOverride = "" })
+
+	dir, err := app.CreateProject(root, "demo-app")
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	// 还没写 linglong.yaml：ID / 介绍为空，但项目仍在列表里。
+	list, err := app.ListRecentProjects()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("recent list = %+v, err=%v", list, err)
+	}
+	if list[0].ID != "" || list[0].Description != "" {
+		t.Fatalf("expected empty summary without yaml, got %+v", list[0])
+	}
+
+	content := "version: '1'\npackage:\n  id: org.example.demo\n  name: demo\n  version: 0.1.0.0\n  description: 演示应用\n"
+	if err := os.WriteFile(filepath.Join(dir, "linglong.yaml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err = app.ListRecentProjects()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("recent list = %+v, err=%v", list, err)
+	}
+	if list[0].ID != "org.example.demo" || list[0].Description != "演示应用" {
+		t.Fatalf("summary mismatch: %+v", list[0])
+	}
+	if list[0].Name != "demo-app" {
+		t.Fatalf("project name = %q, want demo-app (目录名)", list[0].Name)
+	}
+	// 前端卡片按 id / description 取字段，序列化后的键名必须保持一致。
+	raw, err := json.Marshal(list[0])
+	if err != nil {
+		t.Fatalf("marshal recent project: %v", err)
+	}
+	if !strings.Contains(string(raw), `"id":"org.example.demo"`) ||
+		!strings.Contains(string(raw), `"description":"演示应用"`) {
+		t.Fatalf("unexpected json shape: %s", raw)
+	}
+
+	// YAML 损坏时只丢摘要字段，列表项保留。
+	if err := os.WriteFile(filepath.Join(dir, "linglong.yaml"), []byte("package: [oops\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err = app.ListRecentProjects()
+	if err != nil || len(list) != 1 || list[0].ID != "" || list[0].Description != "" {
+		t.Fatalf("broken yaml should yield empty summary, got %+v, err=%v", list, err)
 	}
 }
 
