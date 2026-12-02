@@ -73,7 +73,17 @@ func startApp(t *testing.T, kind string) *testApp {
 	}
 
 	root := repoRoot(t)
-	home := t.TempDir()
+	home, err := os.MkdirTemp("", "lbd-e2e-")
+	if err != nil {
+		t.Fatalf("创建临时 HOME：%v", err)
+	}
+	t.Cleanup(func() {
+		// Real ll-builder can leave root-owned overlay files behind; do not turn
+		// a successful test into a failure just because /tmp cannot be removed.
+		if err := os.RemoveAll(home); err != nil {
+			t.Logf("清理临时 HOME 失败（可忽略）：%v", err)
+		}
+	})
 	projectRoot := filepath.Join(home, "linglong-projects")
 	for _, dir := range []string{
 		projectRoot,
