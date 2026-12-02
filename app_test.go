@@ -165,3 +165,21 @@ func TestSaveProfileWritesAndRemoves(t *testing.T) {
 		t.Fatal("expected profile file removed after empty save")
 	}
 }
+
+func TestFileURIEscapesPath(t *testing.T) {
+	got := fileURI("/home/u/my project/linglong.yaml")
+	const want = "file:///home/u/my%20project/linglong.yaml"
+	if got != want {
+		t.Fatalf("fileURI = %q, want %q", got, want)
+	}
+}
+
+func TestRevealProjectFileValidation(t *testing.T) {
+	app := &App{}
+	if _, err := app.RevealProjectFile(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("RevealProjectFile on missing dir: want error")
+	}
+	if _, err := app.RevealProjectFile(t.TempDir()); err == nil {
+		t.Fatal("RevealProjectFile without linglong.yaml: want error")
+	}
+}

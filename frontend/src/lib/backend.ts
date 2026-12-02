@@ -275,6 +275,14 @@ export async function openProjectDir(dir: string): Promise<string> {
   throw new Error('当前为浏览器模式，无法调用系统文件管理器。')
 }
 
+/** 用系统默认文件管理器打开项目目录，并选中 linglong.yaml。 */
+export async function revealProjectFile(dir: string): Promise<string> {
+  if (hasWailsBackend()) {
+    return App.RevealProjectFile(dir)
+  }
+  throw new Error('当前为浏览器模式，无法调用系统文件管理器。')
+}
+
 async function syncProfile(dir: string, state: BuilderState): Promise<void> {
   const profile = profileContent(state)
   if (hasWailsBackend()) {

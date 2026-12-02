@@ -328,7 +328,7 @@ export function AiChatSidebar({
       gateSeenRef.current.clear()
       // 无论成功、失败还是中断，都让父组件复位 AI 触发的「运行中」状态。
       onTurnEnd()
-      // AI 改过项目文件：通知父组件重新读取 linglong.yaml，让表单/预览即时同步。
+      // AI 改过项目文件：通知父组件重新读取 linglong.yaml，让表单与界面即时同步。
       if (wroteFilesRef.current) {
         wroteFilesRef.current = false
         onProjectChanged()

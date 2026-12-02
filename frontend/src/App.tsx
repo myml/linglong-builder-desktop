@@ -3,10 +3,9 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
+  FolderOpen,
   Home,
   Package,
-  Eye,
-  Settings2,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -22,7 +21,6 @@ import { StepExport } from '@/components/StepExport'
 import { AiPanel } from '@/components/AiPanel'
 import { AiChatSidebar } from '@/components/AiChatSidebar'
 import { DirectoryPicker } from '@/components/DirectoryPicker'
-import { YamlPreview } from '@/components/YamlPreview'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { applyTemplate, parseProject, parseTemplates } from '@/lib/templates'
 import type { TemplateDef } from '@/lib/templates'
@@ -44,6 +42,7 @@ import {
   openProjectDialog,
   openProjectDir,
   readProject,
+  revealProjectFile,
   runtimeMode,
   runApp,
   runBuild,
@@ -117,7 +116,6 @@ export default function App() {
   const [templates, setTemplates] = useState<TemplateDef[]>([])
   const [state, setState] = useState<BuilderState>(() => blankState())
   const [step, setStep] = useState(0)
-  const [showPreview, setShowPreview] = useState(false)
   const [building, setBuilding] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [running, setRunning] = useState(false)
@@ -816,6 +814,23 @@ export default function App() {
     setView(aiReturnView.current)
   }
 
+  /** 用系统默认文件管理器打开项目目录，并默认选中 linglong.yaml。 */
+  const openInFileManager = async () => {
+    const dir = projectDir.trim()
+    if (!dir) {
+      setNotice({ text: '还没有打开项目目录，无法打开文件管理器。', key: Date.now() })
+      return
+    }
+    try {
+      await revealProjectFile(dir)
+    } catch (e) {
+      setNotice({
+        text: `打开文件管理器失败：${e instanceof Error ? e.message : String(e)}`,
+        key: Date.now(),
+      })
+    }
+  }
+
   return (
     <div
       className={`mx-auto flex min-h-screen w-full flex-col gap-6 p-6 ${
@@ -849,12 +864,12 @@ export default function App() {
           {view === 'wizard' && (
             <>
               <Button
-                variant={showPreview ? 'default' : 'outline'}
+                variant="outline"
                 size="sm"
-                onClick={() => setShowPreview((v) => !v)}
+                onClick={openInFileManager}
+                title="用系统文件管理器打开项目目录，并选中 linglong.yaml"
               >
-                {showPreview ? <Settings2 /> : <Eye />}
-                {showPreview ? '返回编辑' : 'linglong.yaml 预览'}
+                <FolderOpen /> 文件管理器
               </Button>
               <Button
                 variant="outline"
@@ -937,10 +952,6 @@ export default function App() {
       ) : view === 'ai' ? (
         <main className="flex-1">
           <AiPanel onBack={backFromAI} />
-        </main>
-      ) : showPreview ? (
-        <main className="flex-1">
-          <YamlPreview value={state} />
         </main>
       ) : (
         <div className="flex items-start gap-6">

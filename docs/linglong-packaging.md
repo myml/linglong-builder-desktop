@@ -208,6 +208,7 @@ user manager 启动时的环境。容器里的 `DISPLAY=:0`、`XAUTHORITY=
 
 ```sh
 host-run.sh check
+host-run.sh open   <dir> [file:// URI]
 host-run.sh build  <dir> <yaml> <debug>
 host-run.sh export <dir> <yaml> <debug> [-- 额外参数]
 host-run.sh run    <dir> <yaml> <debug>
@@ -216,6 +217,8 @@ host-run.sh stop   <unit>
 
 - 只接受上述动作，不接受任意命令字符串；
 - 项目目录必须位于 `$HOME` 下；
+- `open` 带 URI 时通过 `dbus-send` 调用 FileManager1.ShowItems 让文件管理器
+  选中该文件，失败时退化为只打开目录；
 - `debug=1` 时注入 `LINYAPS_BACKTRACE` / `LINYAPS_LOG_LEVEL`；
 - `stop` 只接受 `llbuilder-*` 前缀的 unit；
 - 项目目录必须在 `$HOME` 下（宿主 unit 以当前用户身份运行，避免被 AI/表单
