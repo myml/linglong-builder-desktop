@@ -353,7 +353,9 @@ task test:dialog       # L5，默认手动/夜间
 task test:nightly      # L3 + L4 + L5
 ```
 
-L1/L2 用 `-tags debug` 启动真实桌面进程，L2 用 Node 内置 test runner + `playwright-core` 复用现有 Chrome，不额外下载 Chromium。详细依赖、环境变量和 CI 分层见 [docs/testing.md](docs/testing.md)。
+L1/L2/L3 都会分别覆盖两种运行形态：普通桌面（`LINGLONG_APPID` 为空，直接调用 `ll-builder`）和玲珑包（`LINGLONG_APPID` 非空，走 `systemd-run` → `host-run.sh`）。测试用 fake `systemd-run` + 真实 `host-run.sh` 验证宿主桥，不需要真实容器；L4 的真实构建目前只跑普通桌面模式。
+
+L2 用 Node 内置 test runner + `playwright-core` 复用现有 Chrome，不额外下载 Chromium。需要 GTK 的脚本默认总是启动私有 Xvfb，不会在真实桌面弹窗；设置 `E2E_USE_REAL_DISPLAY=1` 才复用当前 `DISPLAY`。详细依赖、环境变量和 CI 分层见 [docs/testing.md](docs/testing.md)。
 
 ## 构建发布
 
@@ -389,7 +391,7 @@ wails3 build
 
 ```
 ├── main.go / app.go / ai.go  # Wails v3 入口、ll-builder 后端服务、AI 助手（对话 + 工具）
-├── e2e/                      # Go 端 L1/L3/L4/L5 测试与 fake ll-builder
+├── e2e/                      # Go 端 L1/L3/L4/L5 测试、fake ll-builder / systemd-run
 ├── scripts/                  # e2e-debug / e2e-server / e2e-real / e2e-dialog
 ├── Taskfile.yml              # v3 项目配置（APP_NAME / BIN_DIR / VITE_PORT）
 ├── build/                    # v3 构建配置（config.yml）与各平台打包资源

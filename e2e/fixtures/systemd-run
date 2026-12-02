@@ -1,0 +1,30 @@
+#!/bin/sh
+# Deterministic systemd-run stand-in for the "Linglong package" test mode.
+# It records the invocation, skips systemd-run options, then executes the
+# host-run.sh payload with the same environment as the app process.
+
+log="${FAKE_SYSTEMD_LOG:-/dev/null}"
+{
+	printf 'cwd=%s\n' "$PWD"
+	printf 'args=%s\n' "$*"
+} >>"$log" 2>/dev/null
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--user|--wait|--pipe|--collect|--quiet|--no-block)
+			shift
+			;;
+		--unit=*|--setenv=*|--working-directory=*|--property=*|--description=*)
+			shift
+			;;
+		*)
+			break
+			;;
+	esac
+done
+
+if [ "$#" -eq 0 ]; then
+	exit 0
+fi
+
+exec "$@"

@@ -11,12 +11,29 @@ import (
 
 // TestServerSmoke checks that the headless `-tags server` build still exposes
 // the same Wails service surface. It deliberately avoids GTK and a browser so
-// it can run in a plain Linux container.
+// it can run in a plain Linux container. Both packaging modes are covered:
+// direct ll-builder on the host, and systemd-run -> host-run.sh when
+// LINGLONG_APPID marks the process as running inside a Linglong package.
 func TestServerSmoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过集成测试（-short）")
 	}
-	app := startServerApp(t)
+	modes := []struct {
+		name  string
+		start func(*testing.T) *testApp
+	}{
+		{name: "host", start: startServerApp},
+		{name: "linglong", start: startServerAppLinglong},
+	}
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			testServerSmokeContract(t, mode.start(t), mode.name)
+		})
+	}
+}
+
+func testServerSmokeContract(t *testing.T, app *testApp, mode string) {
+	t.Helper()
 
 	t.Run("runtime info", func(t *testing.T) {
 		info := decodeJSON[map[string]string](t, app.call(t, "RuntimeInfo"))
@@ -30,6 +47,11 @@ func TestServerSmoke(t *testing.T) {
 		if tool["available"] != true {
 			t.Fatalf("CheckTool.available = %v，期望 true", tool["available"])
 		}
+		version, _ := tool["version"].(string)
+		if !strings.Contains(version, "9.9.9") {
+			t.Fatalf("CheckTool.version = %q，期望 fake 版本 9.9.9", version)
+		}
+		app.assertBridgeMode(t, mode, "check", "")
 	})
 
 	t.Run("project lifecycle", func(t *testing.T) {
@@ -63,10 +85,13 @@ func TestServerSmoke(t *testing.T) {
 		if !strings.Contains(out, "fake build ok") {
 			t.Fatalf("Build 输出异常：%s", out)
 		}
+		app.assertBridgeMode(t, mode, "build", dir)
+
 		out = app.callString(t, "Export", dir, content, false)
 		if !strings.Contains(out, "fake export ok") {
 			t.Fatalf("Export 输出异常：%s", out)
 		}
+		app.assertBridgeMode(t, mode, "export", dir)
 
 		log := app.readFakeLog(t)
 		for _, want := range []string{

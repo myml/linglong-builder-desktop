@@ -11,15 +11,33 @@ import (
 	"time"
 )
 
-// TestDebugBridge exercises the real desktop binary through its debug bridge:
-// Wails bindings, command streaming over SSE, and the on-disk project state.
-// It intentionally does not use a browser; browser coverage lives in the Node
-// test under frontend/e2e.
+// TestDebugBridge exercises the real desktop binary through its debug bridge
+// in both packaging modes:
+//
+//   - host: a normal desktop binary calls ll-builder directly;
+//   - linglong: LINGLONG_APPID is set, so every builder call must go through
+//     systemd-run -> host-run.sh, as it does inside a Linglong package.
 func TestDebugBridge(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过集成测试（-short）")
 	}
-	app := startDebugApp(t)
+
+	modes := []struct {
+		name  string
+		start func(*testing.T) *testApp
+	}{
+		{name: "host", start: startDebugApp},
+		{name: "linglong", start: startDebugAppLinglong},
+	}
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			testDebugBridgeContract(t, mode.start(t), mode.name)
+		})
+	}
+}
+
+func testDebugBridgeContract(t *testing.T, app *testApp, mode string) {
+	t.Helper()
 
 	t.Run("runtime info", func(t *testing.T) {
 		info := decodeJSON[map[string]string](t, app.call(t, "RuntimeInfo"))
@@ -36,8 +54,13 @@ func TestDebugBridge(t *testing.T) {
 		if tool["available"] != true {
 			t.Fatalf("CheckTool.available = %v，期望 true；message=%v", tool["available"], tool["message"])
 		}
-		if !strings.Contains(tool["version"].(string), "9.9.9") {
-			t.Fatalf("CheckTool.version = %q，期望 fake 版本 9.9.9", tool["version"])
+		version, _ := tool["version"].(string)
+		if !strings.Contains(version, "9.9.9") {
+			t.Fatalf("CheckTool.version = %q，期望 fake 版本 9.9.9", version)
+		}
+		app.assertBridgeMode(t, mode, "check", "")
+		if !strings.Contains(app.readFakeLog(t), "args=--version") {
+			t.Fatalf("fake ll-builder 未收到 --version：\n%s", app.readFakeLog(t))
 		}
 	})
 
@@ -151,6 +174,7 @@ func TestDebugBridge(t *testing.T) {
 				t.Fatalf("fake ll-builder 日志缺少 %q：\n%s", want, log)
 			}
 		}
+		app.assertBridgeMode(t, mode, "build", projectDir)
 	})
 
 	t.Run("run emits run:exit", func(t *testing.T) {
@@ -170,6 +194,7 @@ func TestDebugBridge(t *testing.T) {
 		if len(payload) < 1 || payload[0] != float64(0) {
 			t.Fatalf("run:exit = %#v，期望退出码 0", payload)
 		}
+		app.assertBridgeMode(t, mode, "run", projectDir)
 	})
 
 	t.Run("export", func(t *testing.T) {
@@ -181,6 +206,7 @@ func TestDebugBridge(t *testing.T) {
 		if !strings.Contains(log, "args=export -f linglong.yaml") {
 			t.Fatalf("fake ll-builder 未收到 export：\n%s", log)
 		}
+		app.assertBridgeMode(t, mode, "export", projectDir)
 	})
 
 	t.Run("save profile", func(t *testing.T) {

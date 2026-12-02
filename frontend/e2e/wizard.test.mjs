@@ -10,6 +10,8 @@ const PROJECT_ROOT = process.env.E2E_PROJECT_ROOT
 const FAKE_LOG = process.env.E2E_FAKE_LOG
 const ARTIFACTS = process.env.E2E_ARTIFACTS || path.join(process.cwd(), 'e2e-artifacts')
 const PROJECT_NAME = 'demo-e2e'
+const MODE = process.env.E2E_MODE || 'host'
+const SYSTEMD_LOG = process.env.E2E_SYSTEMD_LOG
 
 function firstExisting(paths) {
   return paths.find((candidate) => candidate && fs.existsSync(candidate)) || ''
@@ -57,7 +59,7 @@ after(async () => {
   await browser?.close()
 })
 
-test('新建项目 → 自动保存 → 构建 → 测试运行 → 导出', { skip: !E2E_URL ? 'E2E_URL 未设置' : false }, async () => {
+test(`新建项目 → 自动保存 → 构建 → 测试运行 → 导出（${MODE}）`, { skip: !E2E_URL ? 'E2E_URL 未设置' : false }, async () => {
   assert.ok(PROJECT_ROOT, 'E2E_PROJECT_ROOT 未设置')
   assert.ok(FAKE_LOG, 'E2E_FAKE_LOG 未设置')
   fs.mkdirSync(ARTIFACTS, { recursive: true })
@@ -109,6 +111,16 @@ test('新建项目 → 自动保存 → 构建 → 测试运行 → 导出', { s
     await exportButton.click()
     await page.getByText('导出调用完成', { exact: false }).first().waitFor({ timeout: 15000 })
     assert.match(fs.readFileSync(FAKE_LOG, 'utf8'), /args=export -f linglong\.yaml/)
+
+    if (MODE === 'linglong') {
+      assert.ok(SYSTEMD_LOG, 'E2E_SYSTEMD_LOG 未设置')
+      const systemd = fs.readFileSync(SYSTEMD_LOG, 'utf8')
+      assert.match(systemd, /host-run\.sh/)
+      assert.match(systemd, /build/)
+      assert.match(systemd, /export/)
+    } else if (SYSTEMD_LOG && fs.existsSync(SYSTEMD_LOG)) {
+      assert.equal(fs.readFileSync(SYSTEMD_LOG, 'utf8').trim(), '')
+    }
 
     await page.getByRole('button', { name: '首页', exact: true }).click()
     await page.getByText('最近项目', { exact: true }).waitFor()

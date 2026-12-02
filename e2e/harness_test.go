@@ -30,6 +30,7 @@ type testApp struct {
 	home        string
 	projectRoot string
 	fakeLog     string
+	systemdLog  string
 	logPath     string
 
 	cmd     *exec.Cmd
@@ -46,15 +47,25 @@ type appEvent struct {
 
 func startDebugApp(t *testing.T) *testApp {
 	t.Helper()
-	return startApp(t, "debug")
+	return startApp(t, "debug", false)
+}
+
+func startDebugAppLinglong(t *testing.T) *testApp {
+	t.Helper()
+	return startApp(t, "debug", true)
 }
 
 func startServerApp(t *testing.T) *testApp {
 	t.Helper()
-	return startApp(t, "server")
+	return startApp(t, "server", false)
 }
 
-func startApp(t *testing.T, kind string) *testApp {
+func startServerAppLinglong(t *testing.T) *testApp {
+	t.Helper()
+	return startApp(t, "server", true)
+}
+
+func startApp(t *testing.T, kind string, linglong bool) *testApp {
 	t.Helper()
 
 	binEnv := "E2E_APP_BIN"
@@ -104,13 +115,24 @@ func startApp(t *testing.T, kind string) *testApp {
 		t.Fatalf("创建应用日志：%v", err)
 	}
 
+	fakeLog := filepath.Join(home, "fake.log")
+	systemdLog := filepath.Join(home, "systemd-run.log")
+	if err := os.WriteFile(systemdLog, nil, 0o644); err != nil {
+		t.Fatalf("创建 systemd-run 日志：%v", err)
+	}
 	env := envWith(os.Environ(),
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"),
 		"XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
-		"FAKE_LL_LOG="+filepath.Join(home, "fake.log"),
+		"FAKE_LL_LOG="+fakeLog,
+		"FAKE_SYSTEMD_LOG="+systemdLog,
 	)
+	if linglong {
+		env = envWith(env, "LINGLONG_APPID=cn.org.linyaps.builder.desktop")
+	} else {
+		env = envWith(env, "LINGLONG_APPID=")
+	}
 	if kind == "debug" {
 		env = envWith(env,
 			"LLBUILDER_DEBUG_BRIDGE=1",
@@ -147,7 +169,8 @@ func startApp(t *testing.T, kind string) *testApp {
 		baseURL:     baseURL,
 		home:        home,
 		projectRoot: projectRoot,
-		fakeLog:     filepath.Join(home, "fake.log"),
+		fakeLog:     fakeLog,
+		systemdLog:  systemdLog,
 		logPath:     logPath,
 		cmd:         cmd,
 		done:        make(chan struct{}),
@@ -243,6 +266,38 @@ func (a *testApp) readFakeLog(t *testing.T) string {
 		t.Fatalf("读取 fake ll-builder 日志：%v", err)
 	}
 	return string(data)
+}
+
+func (a *testApp) readSystemdLog(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(a.systemdLog)
+	if err != nil {
+		t.Fatalf("读取 fake systemd-run 日志：%v", err)
+	}
+	return string(data)
+}
+
+// assertBridgeMode checks which side of the packaging boundary handled the
+// command: plain desktop calls ll-builder directly, while the Linglong package
+// must go through systemd-run -> host-run.sh.
+func (a *testApp) assertBridgeMode(t *testing.T, mode, action, dir string) {
+	t.Helper()
+	if mode == "host" {
+		if got := strings.TrimSpace(a.readSystemdLog(t)); got != "" {
+			t.Fatalf("非玲珑模式不应调用 systemd-run，实际：\n%s", got)
+		}
+		return
+	}
+	log := a.readSystemdLog(t)
+	want := []string{"host-run.sh", action}
+	if dir != "" {
+		want = append(want, dir)
+	}
+	for _, item := range want {
+		if !strings.Contains(log, item) {
+			t.Fatalf("玲珑模式 systemd-run 日志缺少 %q：\n%s", item, log)
+		}
+	}
 }
 
 // call invokes a Wails-bound method via the debug bridge HTTP transport.
