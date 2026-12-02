@@ -352,6 +352,19 @@ func requireDesktop() error {
 	return nil
 }
 
+// dialogWindow 返回文件对话框应挂载的主窗口。正常 UI 调用时 Current 有值；
+// 调试桥等无 IPC 上下文的调用退回第一个窗口，避免 GTK 拿到 NULL parent 后
+// 只创建一个 1x1 的隐藏窗口、看起来像对话框没弹出来。
+func (a *App) dialogWindow() application.Window {
+	if w := a.app.Window.Current(); w != nil {
+		return w
+	}
+	if windows := a.app.Window.GetAll(); len(windows) > 0 {
+		return windows[0]
+	}
+	return nil
+}
+
 func (a *App) OpenProjectDialog() (string, error) {
 	if a.app == nil {
 		return "", fmt.Errorf("application 未初始化")
@@ -359,9 +372,11 @@ func (a *App) OpenProjectDialog() (string, error) {
 	if err := requireDesktop(); err != nil {
 		return "", err
 	}
-	dir, err := a.app.Dialog.OpenFile().
-		CanChooseDirectories(true).
-		PromptForSingleSelection()
+	dialog := a.app.Dialog.OpenFile().CanChooseDirectories(true)
+	if w := a.dialogWindow(); w != nil {
+		dialog = dialog.AttachToWindow(w)
+	}
+	dir, err := dialog.PromptForSingleSelection()
 	if err != nil {
 		return "", err
 	}
@@ -380,9 +395,11 @@ func (a *App) ChooseDirectory() (string, error) {
 	if err := requireDesktop(); err != nil {
 		return "", err
 	}
-	dir, err := a.app.Dialog.OpenFile().
-		CanChooseDirectories(true).
-		PromptForSingleSelection()
+	dialog := a.app.Dialog.OpenFile().CanChooseDirectories(true)
+	if w := a.dialogWindow(); w != nil {
+		dialog = dialog.AttachToWindow(w)
+	}
+	dir, err := dialog.PromptForSingleSelection()
 	if err != nil {
 		return "", err
 	}
@@ -509,6 +526,11 @@ func stripANSI(s string) string {
 type App struct {
 	app *application.App
 
+	// 调试事件接收器：仅 -tags debug 构建由调试桥设置，用于把事件同步推给
+	// 浏览器调试端；生产构建保持 nil。
+	debugMu   sync.RWMutex
+	debugSink func(*application.CustomEvent)
+
 	// 当前正在运行的「测试运行」进程（ll-builder run）：AI 试运行启动后不结束，
 	// 需要能被 build / export / 手动停止中断，避免多个 ll-builder 抢同一个缓存目录。
 	runMu      sync.Mutex
@@ -546,6 +568,31 @@ func (t *logTail) string() string {
 // NewApp creates a new App application struct
 func NewApp(app *application.App) *App {
 	return &App{app: app}
+}
+
+// setDebugEventSink 注册调试事件接收器（仅 -tags debug 的调试桥调用）。
+func (a *App) setDebugEventSink(fn func(*application.CustomEvent)) {
+	a.debugMu.Lock()
+	a.debugSink = fn
+	a.debugMu.Unlock()
+}
+
+// emit 统一发送后端事件：先推给调试桥（若已启用），再交给 Wails 原生通道。
+// 调试桥通过 SSE 转发给浏览器，原生窗口仍走 Wails 自己的事件分发。
+func (a *App) emit(name string, data ...any) {
+	a.debugMu.RLock()
+	sink := a.debugSink
+	a.debugMu.RUnlock()
+	if sink != nil {
+		ev := &application.CustomEvent{Name: name}
+		if len(data) == 1 {
+			ev.Data = data[0]
+		} else if len(data) > 1 {
+			ev.Data = data
+		}
+		sink(ev)
+	}
+	a.app.Event.Emit(name, data...)
 }
 
 // runCommand runs a command and captures combined output.
@@ -808,7 +855,7 @@ func (a *App) startCommandStream(logType, dir string, extraEnv []string, name st
 			}
 			cs.buf.add(line)
 			if a.app != nil {
-				a.app.Event.Emit(cmdLogEvent, logType, line)
+				a.emit(cmdLogEvent, logType, line)
 			}
 		}
 	}
@@ -1034,7 +1081,7 @@ func (a *App) Run(projectDir, content string, debug bool) (string, error) {
 			msg = "已停止"
 		}
 		if a.app != nil {
-			a.app.Event.Emit(runExitEvent, code, msg)
+			a.emit(runExitEvent, code, msg)
 		}
 	}()
 	err = cs.wait()

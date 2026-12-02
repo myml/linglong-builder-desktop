@@ -253,6 +253,21 @@ wails3 dev
 > 端口由 `Taskfile.yml` 的 `VITE_PORT`（默认 9245）决定，也可用
 > `wails3 dev -port <port>` 覆盖。
 
+### 2.1 桌面后端 + 浏览器调试桥（`-tags debug`）
+
+如果不想跑 Vite dev server，或想在**打包后的桌面构建**里复现问题（例如 GTK 文件对话框
+崩溃），可以用 `-tags debug` 调试桥：桌面进程会额外监听一个仅本机的 HTTP 端口，浏览器
+打开后所有 `App.*` 调用、事件、原生对话框都走真实后端：
+
+```bash
+go build -tags debug -o /tmp/linglong-builder-debug .
+/tmp/linglong-builder-debug
+# 浏览器打开 http://127.0.0.1:9246/
+```
+
+端口用 `LLBUILDER_DEBUG_BRIDGE_PORT` 修改，`LLBUILDER_DEBUG_BRIDGE=0` 可禁用。详细说明、
+安全边界和对话框测试注意事项见 [docs/debug-bridge.md](docs/debug-bridge.md)。
+
 ### 3. 用 agent-browser 自动化操作（配合第 2 节）
 
 ```bash

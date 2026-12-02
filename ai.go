@@ -290,10 +290,10 @@ func (a *App) chatOnceNonStream(client *openai.Client, ctx context.Context, sess
 	res.ToolCalls = toolCallsFromMessage(msg.ToolCalls)
 	res.FinishReason = "stop"
 	if res.Text != "" && a.app != nil {
-		a.app.Event.Emit(aiChunkEvent, session, res.Text)
+		a.emit(aiChunkEvent, session, res.Text)
 	}
 	if res.Reasoning != "" && a.app != nil {
-		a.app.Event.Emit(aiReasonEvent, session, res.Reasoning)
+		a.emit(aiReasonEvent, session, res.Reasoning)
 	}
 	return res, nil
 }
@@ -342,13 +342,13 @@ func (a *App) streamChatOnce(settings AISettings, session string, messages []ope
 		if t := ch.Delta.Content; t != "" {
 			res.Text += t
 			if a.app != nil {
-				a.app.Event.Emit(aiChunkEvent, session, t)
+				a.emit(aiChunkEvent, session, t)
 			}
 		}
 		if r := ch.Delta.ReasoningContent; r != "" {
 			res.Reasoning += r
 			if a.app != nil {
-				a.app.Event.Emit(aiReasonEvent, session, r)
+				a.emit(aiReasonEvent, session, r)
 			}
 		}
 		for _, tc := range ch.Delta.ToolCalls {
@@ -645,7 +645,7 @@ func (a *App) emitAIConfig(session string, changes []aiConfigChange) {
 	if a.app == nil {
 		return
 	}
-	a.app.Event.Emit(aiConfigEvent, session, changes)
+	a.emit(aiConfigEvent, session, changes)
 }
 
 // emitAIGate 推送门禁拦截事件；message 截断到 120 字以内。
@@ -654,7 +654,7 @@ func (a *App) emitAIGate(session, gate, message string) {
 		return
 	}
 	message = singleLine(message)
-	a.app.Event.Emit(aiGateEvent, session, gate, truncateRunes(message, 120))
+	a.emit(aiGateEvent, session, gate, truncateRunes(message, 120))
 }
 
 // truncateRunes 按 rune 截断，超出时用省略号结尾（事件 payload 用）。
@@ -719,7 +719,7 @@ func (a *App) toolRun(dir string, seconds int, debug bool) string {
 			msg = "已停止"
 		}
 		if a.app != nil {
-			a.app.Event.Emit(runExitEvent, code, msg)
+			a.emit(runExitEvent, code, msg)
 		}
 	}()
 
@@ -769,7 +769,7 @@ func (a *App) toolSuggest(session string, options []string) string {
 		return toolResult(1, "suggest 失败：options 为空，请给出 1-4 个简短选项", "")
 	}
 	if a.app != nil {
-		a.app.Event.Emit(aiOptionsEvent, session, cleaned)
+		a.emit(aiOptionsEvent, session, cleaned)
 	}
 	return toolResult(0, "已附上快捷选项："+strings.Join(cleaned, " / "), "")
 }
@@ -1086,7 +1086,7 @@ func (a *App) analyzeLoop(settings AISettings, session, dir string, messages []o
 				},
 			})
 			if a.app != nil {
-				a.app.Event.Emit(aiToolStartEvent, session, tc.Name)
+				a.emit(aiToolStartEvent, session, tc.Name)
 			}
 			result := truncateTail(a.executeToolForAI(session, dir, tc.Name, tc.Arguments), maxToolResult)
 			toolMsgs = append(toolMsgs, openai.ChatCompletionMessage{
@@ -1095,7 +1095,7 @@ func (a *App) analyzeLoop(settings AISettings, session, dir string, messages []o
 				ToolCallID: tc.ID,
 			})
 			if a.app != nil {
-				a.app.Event.Emit(aiToolEvent, session, tc.Name, toolSummary(tc.Name, tc.Arguments, result))
+				a.emit(aiToolEvent, session, tc.Name, toolSummary(tc.Name, tc.Arguments, result))
 			}
 		}
 		messages = append(messages, assistant)
