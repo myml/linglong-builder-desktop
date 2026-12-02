@@ -118,7 +118,8 @@ E2E_REAL_LL_BUILDER=1 bash scripts/e2e-real.sh
 - 不注入 fake builder，直接使用 `PATH` 里的 `ll-builder`；
 - 用空模板创建项目，执行真实 `build` 和 `export`；
 - 检查项目目录下生成的 `.uab` 非空；
-- 可能下载 base/runtime 层，耗时从几分钟到更久，建议只在夜间或手动运行。
+- 可能下载 base/runtime 层，耗时从几分钟到更久，建议只在夜间或手动运行；
+- ll-builder 可能在项目目录留下 root-owned 的 overlay 文件，harness 会忽略临时目录清理失败，避免把已通过的构建误判为失败。
 
 ## L5：GTK 对话框 / GSettings schema 回归
 
