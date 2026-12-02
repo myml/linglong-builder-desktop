@@ -1,0 +1,31 @@
+#!/bin/sh
+# Deterministic ll-builder stand-in used by the integration tests.
+# Every invocation appends its cwd, argv and the debug env to FAKE_LL_LOG.
+
+log="${FAKE_LL_LOG:-/dev/null}"
+{
+	printf 'cwd=%s\n' "$PWD"
+	printf 'args=%s\n' "$*"
+	printf 'LINYAPS_BACKTRACE=%s\n' "${LINYAPS_BACKTRACE:-}"
+	printf 'LINYAPS_LOG_LEVEL=%s\n' "${LINYAPS_LOG_LEVEL:-}"
+} >>"$log" 2>/dev/null
+
+case "$1" in
+	--version)
+		echo "ll-builder 9.9.9 (e2e fake)"
+		;;
+	build)
+		echo "fake build ok: $*"
+		;;
+	export)
+		echo "fake export ok: $*"
+		;;
+	run)
+		echo "fake run ok: $*"
+		;;
+	*)
+		echo "fake ll-builder: $*"
+		;;
+esac
+
+exit 0
