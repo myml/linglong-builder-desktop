@@ -175,6 +175,15 @@ export function ReadProject(dir: string): $CancellablePromise<string> {
 }
 
 /**
+ * RevealProjectFile 用系统默认文件管理器打开项目目录，并选中 linglong.yaml。
+ * 走 freedesktop 的 FileManager1.ShowItems（Nautilus/Dolphin/Nemo/Thunar 等
+ * 主流文件管理器都实现）；接口不可用时退化为只打开目录。
+ */
+export function RevealProjectFile(projectDir: string): $CancellablePromise<string> {
+    return $Call.ByID(1056078011, projectDir);
+}
+
+/**
  * StopRun 终止当前「测试运行」进程（ll-builder run 及其进程组）。
  * 没有在跑的应用时直接返回。
  */

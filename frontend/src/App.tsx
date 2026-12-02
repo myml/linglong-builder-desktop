@@ -3,10 +3,9 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
+  FolderOpen,
   Home,
   Package,
-  Eye,
-  Settings2,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -22,7 +21,6 @@ import { StepExport } from '@/components/StepExport'
 import { AiPanel } from '@/components/AiPanel'
 import { AiChatSidebar } from '@/components/AiChatSidebar'
 import { DirectoryPicker } from '@/components/DirectoryPicker'
-import { YamlPreview } from '@/components/YamlPreview'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { applyTemplate, parseProject, parseTemplates } from '@/lib/templates'
 import type { TemplateDef } from '@/lib/templates'
@@ -44,6 +42,7 @@ import {
   openProjectDialog,
   openProjectDir,
   readProject,
+  revealProjectFile,
   runtimeMode,
   runApp,
   runBuild,
@@ -117,7 +116,6 @@ export default function App() {
   const [templates, setTemplates] = useState<TemplateDef[]>([])
   const [state, setState] = useState<BuilderState>(() => blankState())
   const [step, setStep] = useState(0)
-  const [showPreview, setShowPreview] = useState(false)
   const [building, setBuilding] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [running, setRunning] = useState(false)
@@ -159,11 +157,16 @@ export default function App() {
   useEffect(() => {
     void getAppVersion().then(setVersion)
   }, [])
-  // 磁盘上 linglong.yaml 当前内容的快照：项目没有「保存」按钮，表单只在构建/导出/
-  // 试运行时才写盘。发消息给 AI 前用它判断表单是否有未保存的修改（有则先自动写盘），
-  // 避免 AI 按旧磁盘内容覆盖用户编辑，或用户点构建把 AI 的修改覆盖回去。
+  // 磁盘上 linglong.yaml 当前内容的快照：表单改动后 400ms 防抖自动写盘，返回首页 /
+  // 发消息给 AI 前也会兜底写一次。用它判断表单与磁盘是否一致，避免重复写盘，也避免
+  // AI 按旧磁盘内容覆盖用户编辑、或用户之后的保存把 AI 的修改覆盖回去。
   // 更新时机：读到项目、build/export/run 成功、重新读盘、自动保存成功。
   const savedYamlRef = useRef('')
+  // 表单是否有用户改动：只有真正编辑过才自动写盘，避免打开项目 / 被 AI 刷新时
+  // 把「解析后再生成」的规范化 yaml 立刻写回磁盘（会丢注释与表单不支持的字段）。
+  const formDirtyRef = useRef(false)
+  // 最近一次自动保存失败的原因：连续输入时同一个错误只提示一次，避免刷屏。
+  const lastSaveErrorRef = useRef('')
   // 最近一次 ai:config 的提示（文案 + 可点击字段链接）：本轮结束时 onProjectChanged
   // 还会再读一次盘，沿用它避免把更具体的提示覆盖成通用文案。
   const aiConfigNoticeRef = useRef<{ text: string; links?: NoticeLink[] } | null>(null)
@@ -332,8 +335,42 @@ export default function App() {
   }, [state.envVars, state.preExec, view, projectDir])
 
   const patch = useCallback((p: Partial<BuilderState>) => {
+    // 标记为「用户改动」：只有改动过的表单才参与自动写盘。
+    formDirtyRef.current = true
     setState((s) => ({ ...s, ...p }))
   }, [])
+
+  /** 把表单当前内容写入项目目录的 linglong.yaml；与磁盘快照一致时不写。返回是否真的写盘。 */
+  const persistForm = useCallback(async (): Promise<boolean> => {
+    const dir = projectDir.trim()
+    if (!dir) return false
+    const yaml = generateYaml(state)
+    if (yaml === savedYamlRef.current) {
+      formDirtyRef.current = false
+      return false
+    }
+    await saveProject(dir, yaml)
+    savedYamlRef.current = yaml
+    formDirtyRef.current = false
+    lastSaveErrorRef.current = ''
+    return true
+  }, [projectDir, state])
+
+  // 表单改动后 400ms 防抖自动保存 linglong.yaml（与 profile 的保存节奏一致）：
+  // 不再等到构建 / 导出 / 试运行才落盘；点「首页」时还会再兜底同步一次。
+  // 只保存用户真正改过的表单：打开项目或被 AI 刷新时 formDirtyRef 为 false，不重写磁盘。
+  useEffect(() => {
+    if (!hasWailsBackend() || !projectDir.trim() || !formDirtyRef.current) return
+    const t = setTimeout(() => {
+      persistForm().catch((e) => {
+        const reason = e instanceof Error ? e.message : String(e)
+        if (lastSaveErrorRef.current === reason) return
+        lastSaveErrorRef.current = reason
+        setNotice({ text: `自动保存 linglong.yaml 失败：${reason}`, key: Date.now() })
+      })
+    }, 400)
+    return () => clearTimeout(t)
+  }, [persistForm, projectDir])
 
   const validate = (s: number): boolean => {
     const errs: Record<string, string> = {}
@@ -386,6 +423,7 @@ export default function App() {
       const out = await runBuild(projectDir, state, debugLog)
       // runBuild 会把这份 generateYaml(state) 写入项目目录：记录磁盘当前内容。
       savedYamlRef.current = generateYaml(state)
+      formDirtyRef.current = false
       deployedProfile.current = profileContent(state)
       setBuildLog((prev) => [
         ...prev,
@@ -438,6 +476,7 @@ export default function App() {
         try {
           await runBuild(projectDir, state, debugLog)
           savedYamlRef.current = generateYaml(state)
+          formDirtyRef.current = false
           deployedProfile.current = currentProfile
           setExportLog((prev) => [
             ...prev,
@@ -453,6 +492,7 @@ export default function App() {
       }
       const out = await runApp(projectDir, state, debugLog)
       savedYamlRef.current = generateYaml(state)
+      formDirtyRef.current = false
       setRunOnce(true)
       setExportLog((prev) => [
         ...prev,
@@ -489,6 +529,7 @@ export default function App() {
       const out = await runExport(projectDir, state, debugLog)
       // runExport 同样会把这份 generateYaml(state) 写入项目目录。
       savedYamlRef.current = generateYaml(state)
+      formDirtyRef.current = false
       setExportLog((prev) => [
         ...prev,
         '[ll-builder] 导出调用完成。',
@@ -525,6 +566,7 @@ export default function App() {
     try {
       const yaml = await readProject(dir)
       savedYamlRef.current = yaml
+      formDirtyRef.current = false
       const next = parseProject(yaml)
       setState(next)
       // 项目自带入门视图隐藏的高级字段时，自动切到高级视图，避免配置被藏起来。
@@ -556,6 +598,7 @@ export default function App() {
       const yaml = await readProject(dir)
       // 磁盘内容变了：同步快照，避免下一次发消息前把它当成「未保存修改」再写一遍。
       savedYamlRef.current = yaml
+      formDirtyRef.current = false
       const next = parseProject(yaml)
       setState(next)
       if (hasAdvancedValues(next)) setAdvanced(true)
@@ -600,19 +643,16 @@ export default function App() {
    * 写盘成功 → 告知模型磁盘已与表单一致；失败 → 提醒模型先 read_file 再改。
    */
   const beforeAISend = useCallback(async (): Promise<string> => {
-    const dir = projectDir.trim()
-    if (!dir) return ''
-    const yaml = generateYaml(state)
-    if (yaml === savedYamlRef.current) return ''
+    if (!projectDir.trim()) return ''
     try {
-      await saveProject(dir, yaml)
-      savedYamlRef.current = yaml
+      const wrote = await persistForm()
+      if (!wrote) return ''
       return '系统通知：本轮开始前，前端已把表单当前内容写入项目目录的 linglong.yaml（磁盘与表单一致）；修改文件时请以磁盘内容为准。'
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
       return `系统通知：表单自动保存失败（${reason}），磁盘内容可能落后于表单；修改 linglong.yaml 前请先 read_file 确认。`
     }
-  }, [projectDir, state])
+  }, [projectDir, persistForm])
 
   // 后端写 linglong.yaml 时做了门禁校验：通过后推 ai:config（字段级变动 + 所在步骤），
   // 前端据此跳到对应步骤、提示「AI 修改了：…」并重新读盘刷新表单（reload 内同步快照）。
@@ -694,6 +734,7 @@ export default function App() {
     // 新项目目录里的 linglong.yaml 是模板复制过来的，与表单未必一致：
     // 快照清空，保证发消息给 AI 前一定会先按表单写一次盘。
     savedYamlRef.current = ''
+    formDirtyRef.current = false
     setView('wizard')
     refreshRecent()
   }
@@ -712,6 +753,7 @@ export default function App() {
       next = blankState()
     }
     savedYamlRef.current = diskYaml
+    formDirtyRef.current = false
     setState(next)
     if (hasAdvancedValues(next)) setAdvanced(true)
     setProjectDir(dir)
@@ -741,8 +783,21 @@ export default function App() {
     await openProjectIntoWizard(d)
   }
 
-  /** 返回首页（保留当前项目目录与表单，可继续打开其它项目）。 */
-  const goHome = () => {
+  /**
+   * 返回首页（保留当前项目目录与表单）：先把未保存的表单写盘（yaml + profile），
+   * 避免 400ms 防抖还没触发时用户离开向导导致编辑丢失；
+   * 写盘失败只提示，不阻塞返回（表单内容仍留在内存）。
+   */
+  const goHome = async () => {
+    if (hasWailsBackend() && projectDir.trim()) {
+      try {
+        await persistForm()
+        await saveProfile(projectDir, profileContent(state))
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e)
+        setNotice({ text: `保存项目文件失败：${reason}`, key: Date.now() })
+      }
+    }
     setView('home')
     setStep(0)
     refreshRecent()
@@ -757,6 +812,23 @@ export default function App() {
   /** 从 AI 页返回之前的视图。 */
   const backFromAI = () => {
     setView(aiReturnView.current)
+  }
+
+  /** 用系统默认文件管理器打开项目目录，并默认选中 linglong.yaml。 */
+  const openInFileManager = async () => {
+    const dir = projectDir.trim()
+    if (!dir) {
+      setNotice({ text: '还没有打开项目目录，无法打开文件管理器。', key: Date.now() })
+      return
+    }
+    try {
+      await revealProjectFile(dir)
+    } catch (e) {
+      setNotice({
+        text: `打开文件管理器失败：${e instanceof Error ? e.message : String(e)}`,
+        key: Date.now(),
+      })
+    }
   }
 
   return (
@@ -792,12 +864,12 @@ export default function App() {
           {view === 'wizard' && (
             <>
               <Button
-                variant={showPreview ? 'default' : 'outline'}
+                variant="outline"
                 size="sm"
-                onClick={() => setShowPreview((v) => !v)}
+                onClick={openInFileManager}
+                title="用系统文件管理器打开项目目录，并选中 linglong.yaml"
               >
-                {showPreview ? <Settings2 /> : <Eye />}
-                {showPreview ? '返回编辑' : 'linglong.yaml 预览'}
+                <FolderOpen /> 文件管理器
               </Button>
               <Button
                 variant="outline"
@@ -880,10 +952,6 @@ export default function App() {
       ) : view === 'ai' ? (
         <main className="flex-1">
           <AiPanel onBack={backFromAI} />
-        </main>
-      ) : showPreview ? (
-        <main className="flex-1">
-          <YamlPreview value={state} />
         </main>
       ) : (
         <div className="flex items-start gap-6">

@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -21,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -132,10 +135,14 @@ func expandHome(p string) (string, error) {
 }
 
 // RecentProject 一条最近打开/创建的项目记录。
+// Name 为项目目录名；ID / Description 来自项目 linglong.yaml 的
+// package.id / package.description，返回列表时现读，保证卡片信息与文件一致。
 type RecentProject struct {
-	Dir       string `json:"dir"`
-	Name      string `json:"name"`
-	UpdatedAt int64  `json:"updatedAt"`
+	Dir         string `json:"dir"`
+	Name        string `json:"name"`
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	UpdatedAt   int64  `json:"updatedAt"`
 }
 
 const recentLimit = 10
@@ -201,11 +208,16 @@ func recordRecent(dir string) {
 }
 
 // ListRecentProjects 返回最近项目列表（过滤掉已不存在的目录，按最近使用时间倒序）。
+// 每条记录都会现场读取项目 linglong.yaml 的 package.id / package.description，
+// 供首页卡片展示「应用 ID / 应用介绍」；读取失败时这两项为空字符串。
 func (a *App) ListRecentProjects() ([]RecentProject, error) {
 	list := loadRecent()
 	out := make([]RecentProject, 0, len(list))
 	for _, r := range list {
 		if info, err := os.Stat(r.Dir); err == nil && info.IsDir() {
+			summary := readProjectSummary(r.Dir)
+			r.ID = summary.ID
+			r.Description = summary.Description
 			out = append(out, r)
 		}
 	}
@@ -1019,6 +1031,84 @@ func (a *App) OpenProjectDir(projectDir string) (string, error) {
 		return "", fmt.Errorf("打开目录失败（需要系统文件管理器）: %w", err)
 	}
 	return dir, nil
+}
+
+// RevealProjectFile 用系统默认文件管理器打开项目目录，并选中 linglong.yaml。
+// 走 freedesktop 的 FileManager1.ShowItems（Nautilus/Dolphin/Nemo/Thunar 等
+// 主流文件管理器都实现）；接口不可用时退化为只打开目录。
+func (a *App) RevealProjectFile(projectDir string) (string, error) {
+	dir, err := expandHome(projectDir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("项目目录不存在: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("项目路径不是目录: %s", dir)
+	}
+	target := filepath.Join(dir, "linglong.yaml")
+	if _, err := os.Stat(target); err != nil {
+		return "", fmt.Errorf("项目目录缺少 linglong.yaml: %w", err)
+	}
+	uri := fileURI(target)
+	if inLinglong() {
+		script, err := a.hostRunnerPath()
+		if err != nil {
+			return "", err
+		}
+		if _, err := runCommand("systemd-run", "--user", "--wait", "--pipe", "--collect",
+			"/bin/sh", script, "open", dir, uri); err != nil {
+			return "", fmt.Errorf("打开目录失败（宿主 systemd-run）: %w", err)
+		}
+		return target, nil
+	}
+	if err := showInFileManager(dir, uri); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// showInFileManager 让默认文件管理器打开 dir 并选中 uri 指向的条目；
+// FileManager1 不可用时退化为 xdg-open 打开目录（不选中文件）。
+func showInFileManager(dir, uri string) error {
+	if err := callFileManagerShowItems(uri); err == nil {
+		return nil
+	}
+	if _, err := runCommand("xdg-open", dir); err != nil {
+		return fmt.Errorf("打开目录失败（需要系统文件管理器）: %w", err)
+	}
+	return nil
+}
+
+// callFileManagerShowItems 通过 D-Bus 调用 FileManager1.ShowItems。
+// startupID 传空串表示由文件管理器自行决定如何激活窗口。
+func callFileManagerShowItems(uris ...string) error {
+	if strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
+		return errors.New("未找到 D-Bus 会话总线")
+	}
+	conn, err := dbus.SessionBus()
+	if err != nil {
+		return fmt.Errorf("连接 D-Bus 会话总线失败: %w", err)
+	}
+	obj := conn.Object("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	call := obj.CallWithContext(ctx, "org.freedesktop.FileManager1.ShowItems", 0, uris, "")
+	if call.Err != nil {
+		return fmt.Errorf("文件管理器不支持 ShowItems: %w", call.Err)
+	}
+	return nil
+}
+
+// fileURI 把本地绝对路径转成 file:// URI（路径中的空格、中文等会被转义）。
+func fileURI(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = p
+	}
+	return (&url.URL{Scheme: "file", Path: abs}).String()
 }
 
 // Build writes linglong.yaml to the project dir and runs `ll-builder build -f linglong.yaml`.

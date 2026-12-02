@@ -86,10 +86,16 @@ export interface TemplateInfo {
   yaml: string
 }
 
-/** 一条最近打开/创建的项目记录。 */
+/**
+ * 一条最近打开/创建的项目记录。
+ * name 为项目目录名；id / description 由后端现场读取项目 linglong.yaml 的
+ * package.id / package.description 得到，可能为空字符串（项目还没写清单时）。
+ */
 export interface RecentProject {
   dir: string
   name: string
+  id: string
+  description: string
   updatedAt: number
 }
 
@@ -271,6 +277,14 @@ export async function saveProfile(dir: string, profile: string): Promise<string>
 export async function openProjectDir(dir: string): Promise<string> {
   if (hasWailsBackend()) {
     return App.OpenProjectDir(dir)
+  }
+  throw new Error('当前为浏览器模式，无法调用系统文件管理器。')
+}
+
+/** 用系统默认文件管理器打开项目目录，并选中 linglong.yaml。 */
+export async function revealProjectFile(dir: string): Promise<string> {
+  if (hasWailsBackend()) {
+    return App.RevealProjectFile(dir)
   }
   throw new Error('当前为浏览器模式，无法调用系统文件管理器。')
 }

@@ -12,10 +12,14 @@ export interface DirEntry {
 
 /**
  * RecentProject 一条最近打开/创建的项目记录。
+ * Name 为项目目录名；ID / Description 来自项目 linglong.yaml 的
+ * package.id / package.description，返回列表时现读，保证卡片信息与文件一致。
  */
 export interface RecentProject {
     "dir": string;
     "name": string;
+    "id": string;
+    "description": string;
     "updatedAt": number;
 }
 
