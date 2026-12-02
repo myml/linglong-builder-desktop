@@ -123,6 +123,14 @@ buildext:
 - `go.dev` / `nodejs.org` 偶发卡死（本次构建遇到下载停在 916KB），yaml 的
   `sources` 固定用阿里云 Go 镜像 + npmmirror Node 镜像，并用官方 sha256
   作为 `digest` 校验；不再在构建脚本里写多 URL fallback。
+- base 25.2 只有 gtk3 的 GSettings schema，没有 gtk4 的
+  `org.gtk.gtk4.Settings.FileChooser`。Wails 的 `GtkFileDialog` 构造时会
+  `g_settings_new` 这个 schema，缺失时 GLib 直接
+  `GLib-GIO-ERROR ... Settings schema ... is not installed` 并 abort，
+  表现为点「更改保存位置 / 打开现有项目」时整个应用闪退。构建脚本把
+  `/usr/share/glib-2.0/schemas/org.gtk.gtk4.*.gschema.xml` 装进
+  `$PREFIX/share/glib-2.0/schemas` 并 `glib-compile-schemas`；运行时
+  `$PREFIX/share` 在 `XDG_DATA_DIRS` 里，glib 能直接读到。
 
 ## 5. WebKitGTK 适配（参考 cn.linyaps.tauri.demo）
 
@@ -350,6 +358,7 @@ CI（建议）：
 - [ ] `ll-builder build` 成功，包内 `ldd` 无缺失
 - [ ] `ll-builder run` 窗口正常，中文显示正常（宿主字体挂载）
 - [ ] 新建/打开项目，`linglong.yaml` 能写入 `$HOME` 下项目目录
+- [ ] 点「更改保存位置」「打开现有项目」能弹出系统文件选择框，应用不闪退
 - [ ] 标题栏显示宿主 `ll-builder` 版本（经宿主桥）
 - [ ] 构建日志实时滚动（`cmd:log`）
 - [ ] 导出生成 `.uab`

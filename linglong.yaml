@@ -53,7 +53,7 @@ build: |
   apt-get update
   apt-get install -y --no-install-recommends \
       ca-certificates xz-utils build-essential pkg-config git \
-      libgtk-4-dev libwebkitgtk-6.0-dev
+      libglib2.0-bin libgtk-4-dev libwebkitgtk-6.0-dev
 
   # go.mod 要求 Go 1.25；base 的 golang 版本不够。
   # sources 已由 ll-builder 下载并缓存，这里直接用 /project/linglong/sources。
@@ -98,6 +98,20 @@ build: |
       "$PREFIX/share/applications/cn.org.linyaps.builder.desktop.desktop"
   install -Dm644 build/appicon.png \
       "$PREFIX/share/icons/hicolor/128x128/apps/cn.org.linyaps.builder.desktop.png"
+
+  # base 25.2 只有 gtk3，没有 gtk4 的 GSettings schema；而 Wails 的
+  # GtkFileDialog 在构造时会 g_settings_new("org.gtk.gtk4.Settings.FileChooser")，
+  # 缺 schema 时 GLib 打印 GLib-GIO-ERROR 并 abort，整个应用直接退出
+  # （表现为点「更改保存位置 / 打开现有项目」闪退）。
+  # glib 会从 XDG_DATA_DIRS 里的 glib-2.0/schemas/gschemas.compiled 读取，
+  # 玲珑运行时会挂上 $PREFIX/share，所以把 gtk4 的 schema 装到这里并编译。
+  install -d "$PREFIX/share/glib-2.0/schemas"
+  cp /usr/share/glib-2.0/schemas/org.gtk.gtk4.*.gschema.xml \
+      "$PREFIX/share/glib-2.0/schemas/"
+  glib-compile-schemas "$PREFIX/share/glib-2.0/schemas"
+  # 构建期自检：schema 没进包就让构建失败，而不是等运行期点按钮闪退。
+  GSETTINGS_SCHEMA_DIR="$PREFIX/share/glib-2.0/schemas" \
+      gsettings list-schemas | grep -qx org.gtk.gtk4.Settings.FileChooser
 
   # 让 app 能找到宿主侧执行入口（宿主的 $HOME 与容器共享）
   install -Dm755 packaging/linglong/host-run.sh \
