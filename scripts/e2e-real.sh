@@ -14,8 +14,10 @@ need() {
 
 need go
 need npm
-need Xvfb
 need ll-builder
+if [ -z "${DISPLAY:-}" ]; then
+	need Xvfb
+fi
 
 if [ ! -d frontend/node_modules ]; then
 	(cd frontend && npm ci)

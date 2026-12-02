@@ -340,6 +340,21 @@ LINYAPS_BACKTRACE=true LINYAPS_LOG_LEVEL=DEBUG ll-builder export -f linglong.yam
 - WebKitGTK 窗口对 HMR 的可靠性有限：改动 Go / 前端后，建议重启 `wails3 dev`，
   或直接刷新第 2 节的浏览器页面
 
+## 自动化测试
+
+集成测试按 L0–L5 分层：L0 Go 单测、L1 调试桥 HTTP/SSE、L2 浏览器 UI 冒烟、L3 `-tags server` smoke、L4 真实 `ll-builder`、L5 GTK 对话框/schema 回归。
+
+```bash
+task test              # L0
+task test:integration  # L1 + L2
+task test:server       # L3
+task test:real         # L4，慢，默认手动/夜间
+task test:dialog       # L5，默认手动/夜间
+task test:nightly      # L3 + L4 + L5
+```
+
+L1/L2 用 `-tags debug` 启动真实桌面进程，L2 用 Node 内置 test runner + `playwright-core` 复用现有 Chrome，不额外下载 Chromium。详细依赖、环境变量和 CI 分层见 [docs/testing.md](docs/testing.md)。
+
 ## 构建发布
 
 ```bash
@@ -374,11 +389,14 @@ wails3 build
 
 ```
 ├── main.go / app.go / ai.go  # Wails v3 入口、ll-builder 后端服务、AI 助手（对话 + 工具）
+├── e2e/                      # Go 端 L1/L3/L4/L5 测试与 fake ll-builder
+├── scripts/                  # e2e-debug / e2e-server / e2e-real / e2e-dialog
 ├── Taskfile.yml              # v3 项目配置（APP_NAME / BIN_DIR / VITE_PORT）
 ├── build/                    # v3 构建配置（config.yml）与各平台打包资源
 ├── templates/                # 项目模板（dtk6-cmake 等，嵌入二进制）
 ├── prompts/                  # AI 提示词（chat.md 侧边栏对话，go:embed 嵌入二进制）
 └── frontend/                 # React + Vite + shadcn-ui 前端
     ├── bindings/             # wails3 generate bindings 生成的前端绑定
+    ├── e2e/                  # L2 Node + playwright-core UI 冒烟
     └── src/lib/backend.ts    # 前端 <-> 后端桥接（含浏览器降级）
 ```

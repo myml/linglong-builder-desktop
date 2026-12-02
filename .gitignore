@@ -19,3 +19,7 @@ frontend/node_modules
 /linglong/
 *.uab
 *.layer
+
+# e2e 失败截图
+e2e-artifacts/
+frontend/e2e-artifacts/

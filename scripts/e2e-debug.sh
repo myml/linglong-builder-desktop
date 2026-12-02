@@ -19,10 +19,14 @@ need() {
 need go
 need npm
 need curl
-need Xvfb
+if [ -z "${DISPLAY:-}" ]; then
+	need Xvfb
+fi
 
 if [ ! -d frontend/node_modules ]; then
 	(cd frontend && npm ci)
+elif [ ! -d frontend/node_modules/playwright-core ]; then
+	(cd frontend && npm install --no-audit --no-fund)
 fi
 (cd frontend && npm run build)
 

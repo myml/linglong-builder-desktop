@@ -34,3 +34,47 @@ tasks:
     summary: Runs the application in development mode
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  test:
+    summary: Runs Go unit tests (builds the embedded frontend first)
+    deps:
+      - task: common:build:frontend
+    cmds:
+      - go test ./...
+
+  test:integration:
+    summary: Runs L1 debug-bridge contract + L2 browser smoke tests
+    cmds:
+      - bash scripts/e2e-debug.sh
+
+  test:contract:
+    summary: Runs only L1 (debug-bridge HTTP/SSE, no browser)
+    cmds:
+      - E2E_SKIP_UI=1 bash scripts/e2e-debug.sh
+
+  test:ui:
+    summary: Runs only L2 (Node + playwright-core UI smoke)
+    cmds:
+      - E2E_SKIP_CONTRACT=1 bash scripts/e2e-debug.sh
+
+  test:server:
+    summary: Runs L3 (-tags server smoke, no GTK)
+    cmds:
+      - bash scripts/e2e-server.sh
+
+  test:real:
+    summary: Runs L4 against the real ll-builder (slow, downloads layers)
+    cmds:
+      - bash scripts/e2e-real.sh
+
+  test:dialog:
+    summary: Runs L5 GTK dialog / GSettings schema regression under Xvfb + DBus
+    cmds:
+      - bash scripts/e2e-dialog.sh
+
+  test:nightly:
+    summary: Runs L3 + L4 + L5 (slow; use a dedicated nightly job)
+    cmds:
+      - task: test:server
+      - task: test:real
+      - task: test:dialog
